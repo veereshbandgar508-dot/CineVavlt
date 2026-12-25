@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Timestamp,
   collection,
-  deleteDoc,
   doc,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
-  setDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -16,13 +13,13 @@ import { Bell, CheckCircle2, Clock, Film, Loader2, Lock, Play, X } from 'lucide-
 import { AdminPanel } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LiveStatsBar } from './components/LiveStatsBar';
 import { MovieCard } from './components/MovieCard';
 import { MyLibraryPage } from './components/MyLibraryPage';
 import { Navbar } from './components/Navbar';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PWAInstallButton, ShareAppButton } from './components/PWAInstallButton';
+import { SupportModal } from './components/SupportModal';
 import { TrailerModal } from './components/TrailerModal';
 import { TrustBanner } from './components/TrustBanner';
 import { WatchDownloadPage } from './components/WatchDownloadPage';
@@ -41,7 +38,6 @@ import {
   Movie,
   PaymentRequest,
   PaymentSettings,
-  PublicStats,
 } from './types';
 
 function sortByCreatedDesc(items: PaymentRequest[]): PaymentRequest[] {
@@ -52,36 +48,17 @@ function sortByCreatedDesc(items: PaymentRequest[]): PaymentRequest[] {
   });
 }
 
-function getOrCreateSessionId(): string {
-  const key = 'cinevault_session_id';
-  try {
-    const existing = sessionStorage.getItem(key);
-    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
-    const id = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-    sessionStorage.setItem(key, id);
-    return id;
-  } catch {
-    return `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-  }
-}
-
-function CineVaultApp() {
+function StarMoviesApp() {
   const { user, authReady, isAdmin } = useAuth();
   const [activeView, setActiveView] = useState<AppView>('home');
   const [selectedMovieId, setSelectedMovieId] = useState<string | null>(null);
   const [languageFilter, setLanguageFilter] = useState<'All' | 'Hindi' | 'Kannada'>('All');
 
-  // Firestore synced state
+  // Firestore synced state (all existing records preserved)
   const [liveMovies, setLiveMovies] = useState<Movie[]>([]);
   const [moviesLoaded, setMoviesLoaded] = useState(false);
   const [unlockedIds, setUnlockedIds] = useState<Set<string>>(new Set());
   const [myRequests, setMyRequests] = useState<PaymentRequest[]>([]);
-  const [allRequests, setAllRequests] = useState<PaymentRequest[]>([]);
-  const [publicStats, setPublicStats] = useState<PublicStats>({
-    totalUsers: 0,
-    totalSold: 0,
-  });
-  const [activeOnline, setActiveOnline] = useState<number>(1);
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>({
     upiId: DEFAULT_UPI_ID,
     payeeName: DEFAULT_PAYEE_NAME,
@@ -90,14 +67,14 @@ function CineVaultApp() {
   // Modals & action feedback
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authReason, setAuthReason] = useState<string | undefined>(undefined);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [trailerMovie, setTrailerMovie] = useState<Movie | null>(null);
   const [checkoutMovie, setCheckoutMovie] = useState<Movie | null>(null);
   const [publishingStarter, setPublishingStarter] = useState(false);
   const [toast, setToast] = useState<{ text: string; actionMovieId?: string } | null>(null);
 
-  // Refs to detect ONLY newly added items after initial snapshot load
+  // Refs to detect newly added unlocks after initial load
   const seenUnlockIdsRef = useRef<Set<string> | null>(null);
-  const seenAdminReqIdsRef = useRef<Set<string> | null>(null);
   const recentAutoUnlockIdRef = useRef<string | null>(null);
   const catalogRef = useRef<Movie[]>([]);
 
@@ -111,7 +88,6 @@ function CineVaultApp() {
   // Reset tracking refs on user change
   useEffect(() => {
     seenUnlockIdsRef.current = null;
-    seenAdminReqIdsRef.current = null;
   }, [user?.uid]);
 
   // Subscribe to public movie catalog
@@ -143,79 +119,7 @@ function CineVaultApp() {
     return unsubscribe;
   }, []);
 
-  // Subscribe to real-time public stats (totalUsers, totalSold)
-  useEffect(() => {
-    const unsubscribe = onSnapshot(
-      doc(db, 'stats', 'public'),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Partial<PublicStats>;
-          setPublicStats({
-            totalUsers: Number(data.totalUsers) || 0,
-            totalSold: Number(data.totalSold) || 0,
-          });
-        }
-      },
-      () => {
-        // leave zeros until first registration/sale
-      },
-    );
-    return unsubscribe;
-  }, []);
-
-  // Anonymous online-presence heartbeat (every 60s while visible) + live active count
-  useEffect(() => {
-    const sessionId = getOrCreateSessionId();
-    const sessionRef = doc(db, 'presence', sessionId);
-
-    const writeHeartbeat = () => {
-      if (document.visibilityState === 'hidden') return;
-      void setDoc(sessionRef, {
-        sessionId,
-        lastActive: serverTimestamp(),
-      }).catch(() => {});
-    };
-
-    writeHeartbeat();
-    const heartbeatTimer = window.setInterval(writeHeartbeat, 60_000);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') writeHeartbeat();
-    };
-    const handleUnload = () => {
-      void deleteDoc(sessionRef).catch(() => {});
-    };
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handleUnload);
-
-    // Subscribe to sessions active within the last 2.5 minutes
-    const cutoff = Timestamp.fromMillis(Date.now() - 150_000);
-    const presenceQuery = query(
-      collection(db, 'presence'),
-      where('lastActive', '>=', cutoff),
-      limit(200),
-    );
-    const unsubscribe = onSnapshot(
-      presenceQuery,
-      (snap) => {
-        setActiveOnline(Math.max(1, snap.size));
-      },
-      () => {
-        setActiveOnline(1);
-      },
-    );
-
-    return () => {
-      window.clearInterval(heartbeatTimer);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handleUnload);
-      unsubscribe();
-      void deleteDoc(sessionRef).catch(() => {});
-    };
-  }, []);
-
-  // Subscribe to storefront UPI payment settings in real time
+  // Subscribe to storefront branding & checkout settings in real time
   useEffect(() => {
     const unsubscribe = onSnapshot(
       doc(db, 'settings', 'payment'),
@@ -299,44 +203,6 @@ function CineVaultApp() {
     return unsubscribe;
   }, [authReady, uid]);
 
-  // Subscribe to all payment requests for verified Admin + live push notification & vibration
-  useEffect(() => {
-    if (!authReady || !isAdmin) {
-      setAllRequests([]);
-      return;
-    }
-    const q = query(collection(db, 'paymentRequests'), limit(100));
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const items: PaymentRequest[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<PaymentRequest, 'id'>),
-        }));
-
-        if (seenAdminReqIdsRef.current !== null) {
-          for (const item of items) {
-            if (item.status === 'pending' && !seenAdminReqIdsRef.current.has(item.id)) {
-              const title = `New Payment · ${formatCurrencyINR(item.amount)}`;
-              const body = `${item.userName} submitted payment for "${item.movieTitle}".`;
-              triggerDeviceVibration([300, 100, 300]);
-              showToast(`${title} — ${body}`);
-              showBrowserNotification(title, body, () => {
-                setActiveView('admin');
-              });
-            }
-          }
-        }
-        seenAdminReqIdsRef.current = new Set(items.map((i) => i.id));
-        setAllRequests(sortByCreatedDesc(items));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'paymentRequests');
-      },
-    );
-    return unsubscribe;
-  }, [authReady, isAdmin]);
-
   const catalogMovies = useMemo(
     () => (liveMovies.length > 0 ? liveMovies : PREVIEW_MOVIES),
     [liveMovies],
@@ -358,11 +224,6 @@ function CineVaultApp() {
   const selectedMovie = useMemo(
     () => catalogMovies.find((m) => m.id === selectedMovieId) || null,
     [catalogMovies, selectedMovieId],
-  );
-
-  const pendingAdminCount = useMemo(
-    () => allRequests.filter((r) => r.status === 'pending').length,
-    [allRequests],
   );
 
   function getLatestRequest(movieId: string): PaymentRequest | null {
@@ -444,6 +305,7 @@ function CineVaultApp() {
     <div className="min-h-screen flex flex-col bg-[#07080B] text-[#F1F5F9]">
       <Navbar
         activeView={activeView}
+        logoUrl={paymentSettings.logoUrl}
         onNavigate={(view) => {
           setActiveView(view);
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -453,7 +315,6 @@ function CineVaultApp() {
           setAuthModalOpen(true);
         }}
         onShared={(msg) => showToast(msg)}
-        pendingAdminCount={pendingAdminCount}
       />
 
       {/* In-app Notification Toast (Clickable when a movie is unlocked!) */}
@@ -565,9 +426,6 @@ function CineVaultApp() {
                 </div>
               </section>
             )}
-
-            {/* Real-time Public & Admin Stats Bar */}
-            <LiveStatsBar stats={publicStats} activeOnline={activeOnline} />
 
             {/* Prominent Home Screen Trust Banner */}
             <TrustBanner />
@@ -693,22 +551,23 @@ function CineVaultApp() {
         )}
 
         {activeView === 'admin' && (
-          <AdminPanel
-            movies={liveMovies}
-            paymentSettings={paymentSettings}
-            allRequests={allRequests}
-            publicStats={publicStats}
-            activeOnline={activeOnline}
-          />
+          <AdminPanel movies={liveMovies} paymentSettings={paymentSettings} />
         )}
       </main>
 
       <footer className="border-t border-white/[0.06] bg-[#07080B] py-8 mt-8">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <p>© {new Date().getFullYear()} CineVault. All rights reserved.</p>
+          <p>© {new Date().getFullYear()} Star Movies. All rights reserved.</p>
           <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
             <ShareAppButton onShared={(msg) => showToast(msg)} />
             <PWAInstallButton variant="subtle" label="Download App" />
+            <button
+              type="button"
+              onClick={() => setSupportOpen(true)}
+              className="hover:text-slate-300 transition-colors cursor-pointer"
+            >
+              Support / Help
+            </button>
             <button
               type="button"
               onClick={() => setActiveView('home')}
@@ -731,6 +590,8 @@ function CineVaultApp() {
       </footer>
 
       <OfflineIndicator />
+
+      <SupportModal open={supportOpen} onClose={() => setSupportOpen(false)} />
 
       <AuthModal
         open={authModalOpen}
@@ -779,7 +640,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <CineVaultApp />
+        <StarMoviesApp />
       </AuthProvider>
     </ErrorBoundary>
   );

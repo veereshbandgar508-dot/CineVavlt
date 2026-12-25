@@ -16,9 +16,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'CineVault — Movie Clips & HD Downloads',
-          short_name: 'CineVault',
-          description: 'Stream movie clip trailers free and unlock Full HD downloads.',
+          name: 'Star Movies — HD Streaming & Downloads',
+          short_name: 'Star Movies',
+          description: 'Watch 15-second previews and unlock full HD Hindi & Kannada movies on Star Movies.',
           theme_color: '#07080B',
           background_color: '#07080B',
           display: 'standalone',

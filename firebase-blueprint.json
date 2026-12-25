@@ -377,6 +377,11 @@
           "maxLength": 300000,
           "description": "Optional uploaded UPI QR code image (HTTPS URL or compressed data URL)."
         },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Optional custom app logo image (HTTPS URL or compressed data URL)."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",

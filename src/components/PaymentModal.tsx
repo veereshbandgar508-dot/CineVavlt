@@ -2,9 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
-  Check,
   CheckCircle2,
-  Copy,
   ExternalLink,
   Loader2,
   MailCheck,
@@ -39,7 +37,6 @@ export function PaymentModal({
   const { user, emailVerified, resendVerificationEmail, refreshUser } = useAuth();
   const [payerUpiId, setPayerUpiId] = useState('');
   const [utrInput, setUtrInput] = useState('');
-  const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [verifyMsg, setVerifyMsg] = useState('');
@@ -78,21 +75,11 @@ export function PaymentModal({
       upiId: paymentSettings.upiId,
       payeeName: paymentSettings.payeeName,
       amount: movie.price,
-      note: `CineVault ${movie.title}`,
+      note: `Star Movies ${movie.title}`,
     });
   }, [movie, paymentSettings.upiId, paymentSettings.payeeName]);
 
   if (!movie || !user || !deepLinks) return null;
-
-  async function handleCopyUpi() {
-    try {
-      await navigator.clipboard.writeText(paymentSettings.upiId);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('Could not copy automatically. Please copy the UPI ID manually.');
-    }
-  }
 
   async function handleResendVerification() {
     setVerifyBusy(true);
@@ -316,31 +303,13 @@ export function PaymentModal({
               {formatCurrencyINR(movie.price)}
             </p>
             <p className="text-xs text-slate-400 mt-0.5">
-              Pre-filled amount for PhonePe, GPay, Paytm & FamPay
+              Pre-filled amount for PhonePe, GPay, Paytm &amp; UPI apps
             </p>
 
-            {/* Copyable UPI ID */}
-            <div className="w-full mt-3.5 flex items-center gap-2">
-              <code className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-slate-100 truncate text-left">
-                {paymentSettings.upiId}
-              </code>
-              <button
-                type="button"
-                onClick={handleCopyUpi}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy
-                  </>
-                )}
-              </button>
+            {/* Privacy-safe brand merchant badge (no personal admin details shown) */}
+            <div className="w-full mt-3.5 px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 flex items-center justify-center gap-2 text-xs text-emerald-300 font-medium">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Star Movies Verified Checkout</span>
             </div>
 
             {/* Direct Deep-Link App Buttons */}

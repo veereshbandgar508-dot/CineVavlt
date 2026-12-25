@@ -77,7 +77,7 @@ export function AuthModal({ open, onClose, reason }: AuthModalProps) {
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label={mode === 'login' ? 'Sign in to CineVault' : 'Create a CineVault account'}
+      aria-label={mode === 'login' ? 'Sign in to Star Movies' : 'Create a Star Movies account'}
     >
       <div className="relative w-full max-w-md rounded-2xl bg-[#0F1117] border border-white/10 shadow-2xl shadow-black/70 p-6 sm:p-8">
         <button
@@ -90,7 +90,7 @@ export function AuthModal({ open, onClose, reason }: AuthModalProps) {
         </button>
 
         <h2 className="font-display text-2xl font-bold text-white tracking-tight">
-          {mode === 'login' ? 'Sign in to CineVault' : 'Create your account'}
+          {mode === 'login' ? 'Sign in to Star Movies' : 'Create your account'}
         </h2>
         <p className="text-sm text-slate-400 mt-1.5">
           {reason || 'Access unlocked HD movie clips and track payment approvals.'}

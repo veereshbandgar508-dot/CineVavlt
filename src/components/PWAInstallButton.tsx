@@ -44,7 +44,7 @@ export function PWAInstallButton({
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="Install CineVault App"
+          aria-label="Install Star Movies App"
         >
           <div className="relative w-full max-w-sm rounded-2xl bg-[#0F1117] border border-white/10 p-6 shadow-2xl">
             <button
@@ -56,7 +56,7 @@ export function PWAInstallButton({
               <X className="w-4 h-4" />
             </button>
             <h3 className="font-display text-lg font-semibold text-white">
-              Install CineVault App
+              Install Star Movies App
             </h3>
             {isIOS ? (
               <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
@@ -64,7 +64,7 @@ export function PWAInstallButton({
                 <br />
                 2. Scroll down and tap <strong>Add to Home Screen</strong>.
                 <br />
-                3. Tap <strong>Add</strong> to launch CineVault like a native app.
+                3. Tap <strong>Add</strong> to launch Star Movies like a native app.
               </p>
             ) : (
               <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
@@ -72,7 +72,7 @@ export function PWAInstallButton({
                 <br />
                 2. Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
                 <br />
-                3. Launch CineVault full-screen directly from your home screen.
+                3. Launch Star Movies full-screen directly from your home screen.
               </p>
             )}
             <button
@@ -100,8 +100,8 @@ export function ShareAppButton({ className, onShared }: ShareAppButtonProps) {
   async function handleShare() {
     const shareUrl = window.location.origin;
     const shareData = {
-      title: 'CineVault — Movie Streaming & HD Downloads',
-      text: 'Watch 15-second movie previews and unlock 720p HD downloads on CineVault.',
+      title: 'Star Movies — HD Streaming & Downloads',
+      text: 'Watch 15-second Hindi & Kannada movie previews and unlock instant HD downloads on Star Movies.',
       url: shareUrl,
     };
 
@@ -133,7 +133,7 @@ export function ShareAppButton({ className, onShared }: ShareAppButtonProps) {
         className ||
         'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F1117] hover:bg-[#1A1F2E] border border-white/10 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer'
       }
-      aria-label="Share CineVault app link"
+      aria-label="Share Star Movies app link"
     >
       {copied ? (
         <>

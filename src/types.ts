@@ -3,7 +3,7 @@ import { Timestamp } from 'firebase/firestore';
 export const ADMIN_EMAIL = 'veereshbandgar508@gmail.com';
 export const DEFAULT_PRICE_INR = 239;
 export const DEFAULT_UPI_ID = 'veereshbandgar@okaxis';
-export const DEFAULT_PAYEE_NAME = 'CineVault';
+export const DEFAULT_PAYEE_NAME = 'Star Movies';
 export const PREVIEW_LIMIT_SECONDS = 15;
 export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
 export const TRUST_BANNER_TEXT =
@@ -109,6 +109,7 @@ export interface PaymentSettings {
   upiId: string;
   payeeName: string;
   qrCodeUrl?: string;
+  logoUrl?: string;
   updatedAt?: Timestamp | null;
 }
 

@@ -197,13 +197,14 @@ service cloud.firestore {
 
     function isValidPaymentSettings(data) {
       return data.keys().hasAll(['upiId', 'payeeName', 'updatedAt'])
-        && data.keys().hasOnly(['upiId', 'payeeName', 'qrCodeUrl', 'updatedAt'])
+        && data.keys().hasOnly(['upiId', 'payeeName', 'qrCodeUrl', 'logoUrl', 'updatedAt'])
         && data.upiId is string
         && data.upiId.size() >= 3
         && data.upiId.size() <= 100
         && data.upiId.matches('^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9]{2,32}$')
         && data.payeeName is string && data.payeeName.size() >= 1 && data.payeeName.size() <= 80
         && (!('qrCodeUrl' in data) || isValidQrCodeUrl(data.qrCodeUrl))
+        && (!('logoUrl' in data) || isValidQrCodeUrl(data.logoUrl))
         && data.updatedAt is timestamp;
     }
 
