@@ -12,6 +12,19 @@ export function isValidMediaUrl(url: string): boolean {
   );
 }
 
+export function isValidThumbnailUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed.length < 1 || trimmed.length > SCHEMA_LIMITS.qrCodeUrl.max) {
+    return false;
+  }
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/src/assets/images/') ||
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  );
+}
+
 export function isValidQrCodeUrl(url: string): boolean {
   const trimmed = url.trim();
   if (trimmed.length < 1 || trimmed.length > SCHEMA_LIMITS.qrCodeUrl.max) {
@@ -25,7 +38,12 @@ export function isValidQrCodeUrl(url: string): boolean {
 }
 
 export function isValidUtr(utr: string): boolean {
-  return SCHEMA_LIMITS.utr.pattern.test(utr.trim());
+  const trimmed = utr.trim();
+  return (
+    trimmed.length >= SCHEMA_LIMITS.utr.min &&
+    trimmed.length <= SCHEMA_LIMITS.utr.max &&
+    SCHEMA_LIMITS.utr.pattern.test(trimmed)
+  );
 }
 
 export function isValidUpiId(upiId: string): boolean {
@@ -56,7 +74,7 @@ export function slugifyMovieId(title: string): string {
   return `${base || 'clip'}-${suffix}`;
 }
 
-export function buildUpiDeepLink(params: {
+export function buildUpiParams(params: {
   upiId: string;
   payeeName: string;
   amount: number;
@@ -65,11 +83,35 @@ export function buildUpiDeepLink(params: {
   const query = new URLSearchParams({
     pa: params.upiId.trim(),
     pn: params.payeeName.trim(),
-    am: params.amount.toFixed(2),
+    am: String(Number(params.amount)),
     cu: 'INR',
     tn: params.note.slice(0, 60),
   });
-  return `upi://pay?${query.toString()}`;
+  return query.toString();
+}
+
+export function buildUpiDeepLink(params: {
+  upiId: string;
+  payeeName: string;
+  amount: number;
+  note: string;
+}): string {
+  return `upi://pay?${buildUpiParams(params)}`;
+}
+
+export function buildAppDeepLinks(params: {
+  upiId: string;
+  payeeName: string;
+  amount: number;
+  note: string;
+}) {
+  const qs = buildUpiParams(params);
+  return {
+    generic: `upi://pay?${qs}`,
+    phonepe: `phonepe://pay?${qs}`,
+    gpay: `tez://upi/pay?${qs}`,
+    paytm: `paytmmp://pay?${qs}`,
+  };
 }
 
 export function parseYouTubeEmbedUrl(url: string): string | null {
@@ -107,6 +149,13 @@ export function formatCurrencyINR(amount: number): string {
   }).format(amount);
 }
 
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+}
+
 export function formatTimestamp(ts?: { toDate?: () => Date } | null): string {
   if (!ts || typeof ts.toDate !== 'function') return 'Just now';
   try {
@@ -120,4 +169,50 @@ export function formatTimestamp(ts?: { toDate?: () => Date } | null): string {
   } catch {
     return 'Just now';
   }
+}
+
+export function compressImageFileToDataUrl(
+  file: File,
+  maxDim = 640,
+  maxLength = SCHEMA_LIMITS.qrCodeUrl.max,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please select a PNG, JPG, or WebP image file.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Browser canvas unavailable.'));
+          return;
+        }
+        ctx.fillStyle = '#0F1117';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let dataUrl = canvas.toDataURL('image/webp', 0.85);
+        if (dataUrl.length > maxLength) dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        if (dataUrl.length > maxLength) dataUrl = canvas.toDataURL('image/jpeg', 0.62);
+        if (dataUrl.length > maxLength) {
+          reject(new Error('Image is still too large. Please upload a smaller cropped image.'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.onerror = () => reject(new Error('Could not decode that image file.'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
 }

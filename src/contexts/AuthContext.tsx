@@ -10,7 +10,14 @@ import {
   signOut as firebaseSignOut,
   updateProfile,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  increment,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
 import { isValidMediaUrl } from '../lib/validation';
 import { ADMIN_EMAIL, SCHEMA_LIMITS } from '../types';
@@ -43,6 +50,16 @@ async function syncUserProfile(user: User) {
   try {
     const snap = await getDoc(userRef);
     if (!snap.exists()) {
+      const statsRef = doc(db, 'stats', 'public');
+      let statsExists = false;
+      try {
+        const statsSnap = await getDoc(statsRef);
+        statsExists = statsSnap.exists();
+      } catch {
+        statsExists = false;
+      }
+
+      const batch = writeBatch(db);
       const payload: Record<string, unknown> = {
         uid: user.uid,
         email: user.email,
@@ -51,7 +68,22 @@ async function syncUserProfile(user: User) {
         updatedAt: serverTimestamp(),
       };
       if (validPhoto) payload.photoURL = validPhoto;
-      await setDoc(userRef, payload);
+      batch.set(userRef, payload);
+
+      if (statsExists) {
+        batch.update(statsRef, {
+          totalUsers: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(statsRef, {
+          totalUsers: 1,
+          totalSold: 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
     } else {
       const existing = snap.data();
       const updates: Record<string, unknown> = {};

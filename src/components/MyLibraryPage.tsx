@@ -1,6 +1,9 @@
-import { AlertCircle, CheckCircle2, Clock, Play } from 'lucide-react';
-import { formatCurrencyINR, formatTimestamp } from '../lib/validation';
-import { Movie, PaymentRequest } from '../types';
+import { useState } from 'react';
+import { doc, getDoc } from 'firebase/firestore';
+import { AlertCircle, CheckCircle2, Clock, Download, Loader2, Play } from 'lucide-react';
+import { db } from '../lib/firebase';
+import { formatCurrencyINR, formatTimestamp, parseYouTubeEmbedUrl } from '../lib/validation';
+import { Movie, MovieStream, PaymentRequest } from '../types';
 
 interface MyLibraryPageProps {
   movies: Movie[];
@@ -17,34 +20,99 @@ export function MyLibraryPage({
   onOpenWatch,
   onBrowseCatalog,
 }: MyLibraryPageProps) {
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [dlFeedback, setDlFeedback] = useState<string | null>(null);
   const unlockedMovies = movies.filter((m) => unlockedIds.has(m.id));
 
+  async function handleQuickDownload(movie: Movie) {
+    setDlFeedback(null);
+    setDownloadingId(movie.id);
+    try {
+      const snap = await getDoc(doc(db, 'movieStreams', movie.id));
+      if (!snap.exists()) {
+        setDlFeedback('Download file is not ready yet.');
+        return;
+      }
+      const stream = snap.data() as MovieStream;
+      const filename = `${movie.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-720p.mp4`;
+      if (parseYouTubeEmbedUrl(stream.downloadUrl)) {
+        const a = document.createElement('a');
+        a.href = stream.downloadUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setDlFeedback(`Opened hosted source for ${movie.title}.`);
+        return;
+      }
+      try {
+        const res = await fetch(stream.downloadUrl);
+        if (!res.ok) throw new Error('cors');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        setDlFeedback(`Download started for ${movie.title}.`);
+      } catch {
+        const a = document.createElement('a');
+        a.href = stream.downloadUrl;
+        a.download = filename;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setDlFeedback(`Opened download link for ${movie.title}.`);
+      }
+    } catch {
+      setDlFeedback('Could not start download. Open the movie page to retry.');
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 py-10 space-y-12">
+    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-10">
       <div>
         <h1 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">
           My Library
         </h1>
         <p className="text-sm text-slate-400 mt-1.5">
-          Unlocked HD clips ready for streaming and download, plus your UPI verification history.
+          Only your purchased movies appear here for 720p HD streaming and one-click device
+          download.
         </p>
       </div>
 
-      {/* Unlocked Clips */}
+      {dlFeedback && (
+        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-200">
+          {dlFeedback}
+        </div>
+      )}
+
+      {/* Unlocked Movies */}
       <section className="space-y-5">
         <h2 className="font-display text-xl font-semibold text-white">
-          Unlocked Clips ({unlockedMovies.length})
+          Purchased Movies ({unlockedMovies.length})
         </h2>
 
         {unlockedMovies.length === 0 ? (
           <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-10 text-center">
-            <p className="text-sm text-slate-300">You have not unlocked any HD clips yet.</p>
+            <p className="text-sm text-slate-300">
+              You have not purchased any movies yet. Once the admin accepts your payment, your movie
+              unlocks here automatically.
+            </p>
             <button
               type="button"
               onClick={onBrowseCatalog}
               className="mt-4 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium transition-colors cursor-pointer"
             >
-              Browse Catalog
+              Browse Movies
             </button>
           </div>
         ) : (
@@ -61,22 +129,40 @@ export function MyLibraryPage({
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
+                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-[11px] font-mono text-white">
+                    720p HD
+                  </span>
                 </div>
                 <div className="p-4 flex flex-col flex-1">
                   <h3 className="font-display text-base font-semibold text-white truncate">
                     {movie.title}
                   </h3>
                   <p className="text-xs text-slate-400 mt-1 tabular-nums">
-                    {movie.genre} · {movie.duration}
+                    {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => onOpenWatch(movie)}
-                    className="mt-4 inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    Watch & Download HD
-                  </button>
+                  <div className="mt-4 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenWatch(movie)}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Stream 720p HD
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingId === movie.id}
+                      onClick={() => void handleQuickDownload(movie)}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                    >
+                      {downloadingId === movie.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      Download Movie
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -84,7 +170,7 @@ export function MyLibraryPage({
         )}
       </section>
 
-      {/* Payment History Table */}
+      {/* Payment History */}
       <section className="space-y-5">
         <h2 className="font-display text-xl font-semibold text-white">
           Payment Requests ({paymentRequests.length})
@@ -99,8 +185,8 @@ export function MyLibraryPage({
             <table className="w-full text-left text-sm min-w-[680px]">
               <thead className="border-b border-white/[0.08] text-xs text-slate-400">
                 <tr>
-                  <th className="py-3.5 px-5 font-medium">Clip</th>
-                  <th className="py-3.5 px-5 font-medium">UTR Number</th>
+                  <th className="py-3.5 px-5 font-medium">Movie</th>
+                  <th className="py-3.5 px-5 font-medium">UTR / Ref</th>
                   <th className="py-3.5 px-5 font-medium">Amount</th>
                   <th className="py-3.5 px-5 font-medium">Submitted</th>
                   <th className="py-3.5 px-5 font-medium">Status</th>
@@ -126,7 +212,7 @@ export function MyLibraryPage({
                         {req.status === 'approved' && (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Approved
+                            Accepted
                           </span>
                         )}
                         {req.status === 'pending' && (
@@ -149,7 +235,7 @@ export function MyLibraryPage({
                             onClick={() => onOpenWatch(targetMovie)}
                             className="text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors cursor-pointer"
                           >
-                            Open Clip
+                            {req.status === 'approved' ? 'Watch Now' : 'Open'}
                           </button>
                         )}
                       </td>

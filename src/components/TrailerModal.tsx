@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { Lock, Play, X } from 'lucide-react';
 import { formatCurrencyINR } from '../lib/validation';
-import { Movie } from '../types';
+import { Movie, PREVIEW_LIMIT_SECONDS } from '../types';
 import { VideoPlayer } from './VideoPlayer';
 
 interface TrailerModalProps {
@@ -35,26 +35,27 @@ export function TrailerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/85 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/88 backdrop-blur-sm overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label={`${movie.title} trailer preview`}
+      aria-label={`${movie.title} 15-second preview`}
     >
-      <div className="relative w-full max-w-4xl rounded-2xl bg-[#0F1117] border border-white/10 shadow-2xl shadow-black/80 overflow-hidden">
+      <div className="relative w-full max-w-4xl rounded-2xl bg-[#0F1117] border border-white/10 shadow-2xl shadow-black/80 overflow-hidden my-auto">
         <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-white/[0.08]">
           <div className="min-w-0">
             <h2 className="font-display text-lg font-semibold text-white truncate">
-              {movie.title} — Trailer Preview
+              {movie.title} — 15s Preview
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              {movie.genre} · {movie.releaseYear} · Full clip {movie.duration}
+              {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'} · Sold:{' '}
+              {movie.soldCount ?? 0}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors shrink-0 cursor-pointer"
-            aria-label="Close trailer preview"
+            aria-label="Close preview"
           >
             <X className="w-5 h-5" />
           </button>
@@ -64,7 +65,14 @@ export function TrailerModal({
           <VideoPlayer
             src={movie.trailerUrl}
             poster={movie.backdropUrl || movie.thumbnailUrl}
-            title={`${movie.title} Trailer`}
+            title={`${movie.title} 15-Second Preview`}
+            aspectRatio={movie.aspectRatio || '16:9'}
+            previewLimitSeconds={unlocked ? undefined : PREVIEW_LIMIT_SECONDS}
+            price={movie.price}
+            onBuyNow={() => {
+              onClose();
+              onBuy(movie);
+            }}
             autoPlay
           />
         </div>
@@ -82,7 +90,7 @@ export function TrailerModal({
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
-                Watch Full HD
+                Watch 720p HD
               </button>
             ) : hasPending ? (
               <button
@@ -105,7 +113,7 @@ export function TrailerModal({
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
               >
                 <Lock className="w-4 h-4" />
-                Buy Full Access · {formatCurrencyINR(movie.price)}
+                Buy Now - {formatCurrencyINR(movie.price)}
               </button>
             )}
           </div>

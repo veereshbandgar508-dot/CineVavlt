@@ -53,6 +53,22 @@ service cloud.firestore {
         );
     }
 
+    function isValidThumbnailUrl(url) {
+      return url is string
+        && url.size() >= 1
+        && url.size() <= 300000
+        && (
+          url.matches('^https://.*')
+          || url.matches('^http://.*')
+          || url.matches('^/src/assets/images/.*')
+          || url.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidOptionalThumbnailUrl(data, field) {
+      return !(field in data) || isValidThumbnailUrl(data[field]);
+    }
+
     function isValidOptionalMediaUrl(data, field) {
       return !(field in data) || isValidMediaUrl(data[field]);
     }
@@ -79,7 +95,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'synopsis', 'genre', 'duration', 'releaseYear',
-          'thumbnailUrl', 'backdropUrl', 'trailerUrl', 'price', 'featured',
+          'thumbnailUrl', 'backdropUrl', 'trailerUrl', 'price',
+          'aspectRatio', 'soldCount', 'featured',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
@@ -87,10 +104,12 @@ service cloud.firestore {
         && data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 40
         && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 24
         && data.releaseYear is number && data.releaseYear >= 1900 && data.releaseYear <= 2100
-        && isValidMediaUrl(data.thumbnailUrl)
-        && isValidOptionalMediaUrl(data, 'backdropUrl')
+        && isValidThumbnailUrl(data.thumbnailUrl)
+        && isValidOptionalThumbnailUrl(data, 'backdropUrl')
         && isValidMediaUrl(data.trailerUrl)
         && data.price is number && data.price >= 1 && data.price <= 100000
+        && (!('aspectRatio' in data) || data.aspectRatio in ['16:9', '9:16'])
+        && (!('soldCount' in data) || (data.soldCount is number && data.soldCount >= 0 && data.soldCount <= 10000000))
         && data.featured is bool
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -139,7 +158,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'userId', 'userEmail', 'userName', 'movieId', 'movieTitle',
-          'amount', 'utrNumber', 'upiId', 'status',
+          'amount', 'utrNumber', 'payerUpiId', 'upiId', 'status',
           'rejectionReason', 'reviewedBy', 'reviewedAt',
           'createdAt', 'updatedAt'
         ])
@@ -149,7 +168,11 @@ service cloud.firestore {
         && isValidId(data.movieId)
         && data.movieTitle is string && data.movieTitle.size() >= 1 && data.movieTitle.size() <= 120
         && data.amount is number && data.amount >= 1 && data.amount <= 100000
-        && data.utrNumber is string && data.utrNumber.size() == 12 && data.utrNumber.matches('^[0-9]{12}$')
+        && data.utrNumber is string
+        && data.utrNumber.size() >= 6
+        && data.utrNumber.size() <= 64
+        && data.utrNumber.matches('^[a-zA-Z0-9._@\\-]{6,64}$')
+        && isValidOptionalString(data, 'payerUpiId', 100)
         && data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 100
         && data.status in ['pending', 'approved', 'rejected']
         && isValidOptionalString(data, 'rejectionReason', 300)
@@ -182,6 +205,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicStats(data) {
+      return data.keys().hasAll(['totalUsers', 'totalSold', 'updatedAt'])
+        && data.keys().hasOnly(['totalUsers', 'totalSold', 'updatedAt'])
+        && data.totalUsers is number && data.totalUsers >= 0 && data.totalUsers <= 100000000
+        && data.totalSold is number && data.totalSold >= 0 && data.totalSold <= 100000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPresence(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'lastActive'])
+        && data.keys().hasOnly(['sessionId', 'lastActive'])
+        && data.sessionId is string && data.sessionId == sessionId && isValidId(data.sessionId)
+        && data.lastActive is timestamp;
+    }
+
     function hasUnlockedMovie(movieId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid)/unlockedMovies/$(movieId));
@@ -207,13 +245,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'synopsis', 'genre', 'duration', 'releaseYear',
-          'thumbnailUrl', 'backdropUrl', 'trailerUrl', 'price', 'featured', 'updatedAt'
+          'thumbnailUrl', 'backdropUrl', 'trailerUrl', 'price',
+          'aspectRatio', 'soldCount', 'featured', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(movieId);
     }
 
     // ---------------------------------------------------------
-    // 2. /movieStreams/{movieId} (Protected Full HD assets)
+    // 2. /movieStreams/{movieId} (Protected 720p HD assets)
     // ---------------------------------------------------------
     match /movieStreams/{movieId} {
       allow get: if isValidId(movieId) && (isAdmin() || hasUnlockedMovie(movieId));
@@ -312,7 +351,6 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Approve payment (atomically grants entitlement)
           (
             incoming().status == 'approved'
             && incoming().reviewedBy == request.auth.uid
@@ -323,7 +361,6 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/users/$(existing().userId)/unlockedMovies/$(existing().movieId))
           )
           ||
-          // Action: Reject payment
           (
             incoming().status == 'rejected'
             && incoming().reviewedBy == request.auth.uid
@@ -348,6 +385,56 @@ service cloud.firestore {
         && isValidPaymentSettings(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 6. /stats/{statId} (Public aggregate counters, zero PII)
+    // ---------------------------------------------------------
+    match /stats/{statId} {
+      allow get: if isValidId(statId) && statId == 'public';
+      allow list: if false;
+      allow create: if isValidId(statId)
+        && statId == 'public'
+        && isValidPublicStats(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isSignedIn()
+            && incoming().totalUsers == 1
+            && incoming().totalSold == 0
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          )
+        );
+      allow update: if isValidId(statId)
+        && statId == 'public'
+        && isValidPublicStats(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isSignedIn()
+            && incoming().totalUsers == existing().totalUsers + 1
+            && incoming().totalSold == existing().totalSold
+            && incoming().diff(existing()).affectedKeys().hasOnly(['totalUsers', 'updatedAt'])
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 7. /presence/{sessionId} (Anonymous online count)
+    // ---------------------------------------------------------
+    match /presence/{sessionId} {
+      allow get: if isValidId(sessionId);
+      allow list: if resource.data.lastActive is timestamp;
+      allow create, update: if isValidId(sessionId)
+        && isValidPresence(incoming(), sessionId)
+        && incoming().lastActive == request.time;
+      allow delete: if isValidId(sessionId);
     }
   }
 }

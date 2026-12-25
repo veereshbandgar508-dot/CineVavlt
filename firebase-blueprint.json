@@ -2,20 +2,20 @@
   "entities": {
     "Movie": {
       "title": "Movie",
-      "description": "Public movie clip metadata displayed on the streaming catalog and trailer player.",
+      "description": "Public movie catalog metadata displayed on the streaming catalog and 15-second preview player.",
       "type": "object",
       "properties": {
         "title": {
           "type": "string",
           "minLength": 1,
           "maxLength": 120,
-          "description": "Display title of the movie clip."
+          "description": "Display title of the movie."
         },
         "synopsis": {
           "type": "string",
           "minLength": 1,
           "maxLength": 800,
-          "description": "Short synopsis of the clip."
+          "description": "Short description of the movie."
         },
         "genre": {
           "type": "string",
@@ -27,7 +27,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 24,
-          "description": "Formatted runtime string (e.g., 02:48 or 18 min)."
+          "description": "Formatted runtime string (e.g., 2h 15m)."
         },
         "releaseYear": {
           "type": "number",
@@ -36,27 +36,36 @@
         "thumbnailUrl": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 500,
-          "description": "Vertical poster thumbnail URL."
+          "maxLength": 300000,
+          "description": "Poster thumbnail URL or compressed data URL."
         },
         "backdropUrl": {
           "type": "string",
-          "maxLength": 500,
+          "maxLength": 300000,
           "description": "Optional widescreen backdrop URL."
         },
         "trailerUrl": {
           "type": "string",
           "minLength": 1,
           "maxLength": 500,
-          "description": "Public trailer preview video URL."
+          "description": "Public 15-second preview video URL."
         },
         "price": {
           "type": "number",
-          "description": "Unlock price in INR (default 399)."
+          "description": "Custom unlock price in INR."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16"],
+          "description": "Video display aspect ratio (landscape or vertical)."
+        },
+        "soldCount": {
+          "type": "number",
+          "description": "Total number of approved sales for this movie."
         },
         "featured": {
           "type": "boolean",
-          "description": "Whether the clip is highlighted in the hero banner."
+          "description": "Whether the movie is highlighted in the hero banner."
         },
         "createdBy": {
           "type": "string",
@@ -93,7 +102,7 @@
     },
     "MovieStream": {
       "title": "MovieStream",
-      "description": "Protected Full HD streaming and download URLs accessible only after payment approval or by admin.",
+      "description": "Protected 720p HD full movie streaming and download URLs accessible only after payment approval or by admin.",
       "type": "object",
       "properties": {
         "movieId": {
@@ -107,25 +116,25 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 500,
-          "description": "Full HD video stream URL."
+          "description": "Full movie 720p HD video stream URL."
         },
         "downloadUrl": {
           "type": "string",
           "minLength": 1,
           "maxLength": 500,
-          "description": "Direct HD download file URL."
+          "description": "Direct device download file URL."
         },
         "resolution": {
           "type": "string",
           "minLength": 1,
           "maxLength": 32,
-          "description": "Video quality label (e.g., 1080p Full HD)."
+          "description": "Video quality label (e.g., 720p HD)."
         },
         "fileSize": {
           "type": "string",
           "minLength": 1,
           "maxLength": 32,
-          "description": "Download size label (e.g., 640 MB)."
+          "description": "Download size label (e.g., 850 MB)."
         },
         "updatedAt": {
           "type": "string",
@@ -193,7 +202,7 @@
     },
     "UnlockedMovie": {
       "title": "UnlockedMovie",
-      "description": "Entitlement document created atomically by admin when approving a payment request.",
+      "description": "Entitlement document created atomically by admin when accepting a payment request.",
       "type": "object",
       "properties": {
         "movieId": {
@@ -232,7 +241,7 @@
     },
     "PaymentRequest": {
       "title": "PaymentRequest",
-      "description": "UPI manual payment verification request submitted by a user with a 12-digit UTR number.",
+      "description": "UPI manual payment verification request submitted by a user.",
       "type": "object",
       "properties": {
         "userId": {
@@ -260,13 +269,13 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Target movie clip ID."
+          "description": "Target movie ID."
         },
         "movieTitle": {
           "type": "string",
           "minLength": 1,
           "maxLength": 120,
-          "description": "Snapshot title of the movie clip."
+          "description": "Snapshot title of the movie."
         },
         "amount": {
           "type": "number",
@@ -274,16 +283,21 @@
         },
         "utrNumber": {
           "type": "string",
-          "minLength": 12,
-          "maxLength": 12,
-          "pattern": "^[0-9]{12}$",
-          "description": "12-digit UPI UTR / Transaction reference number."
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._@\\-]{6,64}$",
+          "description": "UPI UTR / Transaction reference ID or payment UPI handle."
+        },
+        "payerUpiId": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional UPI ID used by the buyer."
         },
         "upiId": {
           "type": "string",
           "minLength": 3,
           "maxLength": 100,
-          "description": "Destination UPI ID shown during checkout."
+          "description": "Destination merchant UPI ID."
         },
         "status": {
           "type": "string",
@@ -361,16 +375,57 @@
         }
       },
       "required": ["upiId", "payeeName", "updatedAt"]
+    },
+    "PublicStats": {
+      "title": "PublicStats",
+      "description": "Non-PII aggregate storefront counters visible to all users and admin.",
+      "type": "object",
+      "properties": {
+        "totalUsers": {
+          "type": "number",
+          "description": "Total registered users / app downloads."
+        },
+        "totalSold": {
+          "type": "number",
+          "description": "Total movies sold across the catalog."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest increment."
+        }
+      },
+      "required": ["totalUsers", "totalSold", "updatedAt"]
+    },
+    "PresenceSession": {
+      "title": "PresenceSession",
+      "description": "Anonymous ephemeral session heartbeat for active-user count.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Random browser session ID."
+        },
+        "lastActive": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server heartbeat timestamp."
+        }
+      },
+      "required": ["sessionId", "lastActive"]
     }
   },
   "firestore": {
     "/movies/{movieId}": {
       "schema": { "$ref": "#/entities/Movie" },
-      "description": "Public movie catalog metadata and trailer links."
+      "description": "Public movie catalog metadata, aspect ratio, sold count, and 15-second preview URL."
     },
     "/movieStreams/{movieId}": {
       "schema": { "$ref": "#/entities/MovieStream" },
-      "description": "Protected Full HD video stream and download links."
+      "description": "Protected 720p HD full movie stream and download links."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
@@ -382,11 +437,19 @@
     },
     "/paymentRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PaymentRequest" },
-      "description": "User-submitted UPI UTR payment verification requests."
+      "description": "User-submitted UPI payment verification requests."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PaymentSettings" },
       "description": "Public storefront payment settings managed by admin."
+    },
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/PublicStats" },
+      "description": "Public non-PII aggregate user and sales counters."
+    },
+    "/presence/{sessionId}": {
+      "schema": { "$ref": "#/entities/PresenceSession" },
+      "description": "Anonymous active session heartbeats for live online count."
     }
   }
 }

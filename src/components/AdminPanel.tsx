@@ -1,14 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  increment,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import {
   AlertCircle,
+  Bell,
   Check,
   CheckCircle2,
   Clock,
@@ -24,53 +31,73 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { STARTER_CATALOG } from '../data/starterCatalog';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  triggerDeviceVibration,
+} from '../lib/notifications';
+import {
+  compressImageFileToDataUrl,
+  formatBytes,
   formatCurrencyINR,
   formatTimestamp,
   isValidMediaUrl,
   isValidQrCodeUrl,
+  isValidThumbnailUrl,
   isValidUpiId,
   slugifyMovieId,
 } from '../lib/validation';
 import {
   DEFAULT_PRICE_INR,
+  MAX_UPLOAD_BYTES,
   Movie,
   MovieFormInput,
   MovieStream,
   PaymentRequest,
   PaymentSettings,
   PaymentStatus,
-  SCHEMA_LIMITS,
+  PublicStats,
+  UserProfile,
 } from '../types';
 
 interface AdminPanelProps {
   movies: Movie[];
   paymentSettings: PaymentSettings;
   allRequests: PaymentRequest[];
-  onRefreshRequests?: () => void;
+  publicStats: PublicStats;
+  activeOnline: number;
 }
 
 const EMPTY_FORM: MovieFormInput = {
   title: '',
   synopsis: '',
   genre: 'Thriller',
-  duration: '12:00',
+  duration: '2h 15m',
   releaseYear: new Date().getFullYear(),
   thumbnailUrl: '/src/assets/images/poster_monsoon_drift_1798210578891.jpg',
   backdropUrl: '',
   trailerUrl: '',
   fullVideoUrl: '',
   downloadUrl: '',
-  resolution: '1080p Full HD',
-  fileSize: '600 MB',
+  resolution: '720p HD',
+  fileSize: '850 MB',
   price: DEFAULT_PRICE_INR,
+  aspectRatio: '16:9',
   featured: false,
 };
 
-export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelProps) {
+type AdminTab = 'requests' | 'sales' | 'users' | 'clips' | 'settings';
+
+export function AdminPanel({
+  movies,
+  paymentSettings,
+  allRequests,
+  publicStats,
+  activeOnline,
+}: AdminPanelProps) {
   const { user, isAdmin, isAdminEmail, resendVerificationEmail, refreshUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<'requests' | 'clips' | 'settings'>('requests');
+  const [activeTab, setActiveTab] = useState<AdminTab>('requests');
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentStatus>('pending');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -78,11 +105,25 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
 
+  // Notification permission state
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
+    () => getNotificationPermission(),
+  );
+
+  // Registered Users state
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+
   // Movie form state
   const [form, setForm] = useState<MovieFormInput>(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [savingMovie, setSavingMovie] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const [thumbBusy, setThumbBusy] = useState(false);
+
+  // Video upload progress bars
+  const [previewUpload, setPreviewUpload] = useState<{ pct: number; label: string } | null>(null);
+  const [movieUpload, setMovieUpload] = useState<{ pct: number; label: string } | null>(null);
 
   // Settings form state
   const [upiId, setUpiId] = useState(paymentSettings.upiId);
@@ -96,17 +137,73 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     setPayeeName(paymentSettings.payeeName);
     setQrCodeUrl(paymentSettings.qrCodeUrl || '');
   }, [paymentSettings.upiId, paymentSettings.payeeName, paymentSettings.qrCodeUrl]);
+
+  // Load registered users list when Admin opens Users tab (or once on mount)
+  useEffect(() => {
+    if (!isAdmin || activeTab !== 'users') return;
+    let active = true;
+    async function loadUsers() {
+      setLoadingUsers(true);
+      try {
+        const snap = await getDocs(query(collection(db, 'users'), limit(200)));
+        if (!active) return;
+        const rows = snap.docs.map((d) => d.data() as UserProfile);
+        rows.sort((a, b) => {
+          const aMs = a.createdAt && typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : 0;
+          const bMs = b.createdAt && typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : 0;
+          return bMs - aMs;
+        });
+        setUsersList(rows);
+      } catch (err) {
+        if (active) {
+          handleFirestoreError(err, OperationType.LIST, 'users');
+        }
+      } finally {
+        if (active) setLoadingUsers(false);
+      }
+    }
+    void loadUsers();
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, activeTab]);
+
+  const approvedRequests = useMemo(
+    () => allRequests.filter((r) => r.status === 'approved'),
+    [allRequests],
+  );
+
   const stats = useMemo(() => {
     const pending = allRequests.filter((r) => r.status === 'pending').length;
-    const approvedRevenue = allRequests
-      .filter((r) => r.status === 'approved')
-      .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    const approvedRevenue = approvedRequests.reduce(
+      (sum, r) => sum + (Number(r.amount) || 0),
+      0,
+    );
     return {
       clips: movies.filter((m) => !m.isPreviewOnly).length,
       pending,
+      approvedCount: approvedRequests.length,
       approvedRevenue,
     };
-  }, [allRequests, movies]);
+  }, [allRequests, approvedRequests, movies]);
+
+  const movieSalesBreakdown = useMemo(() => {
+    const map = new Map<string, { title: string; units: number; revenue: number }>();
+    movies
+      .filter((m) => !m.isPreviewOnly)
+      .forEach((m) => {
+        map.set(m.id, { title: m.title, units: 0, revenue: 0 });
+      });
+    approvedRequests.forEach((req) => {
+      const prev = map.get(req.movieId) || { title: req.movieTitle, units: 0, revenue: 0 };
+      prev.units += 1;
+      prev.revenue += Number(req.amount) || 0;
+      map.set(req.movieId, prev);
+    });
+    return Array.from(map.entries())
+      .map(([id, data]) => ({ id, ...data }))
+      .sort((a, b) => b.revenue - a.revenue);
+  }, [movies, approvedRequests]);
 
   const filteredRequests = useMemo(() => {
     if (statusFilter === 'all') return allRequests;
@@ -119,8 +216,8 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
         <AlertCircle className="w-8 h-8 text-rose-400 mx-auto mb-3" />
         <h1 className="font-display text-2xl font-bold text-white">Restricted Admin Area</h1>
         <p className="text-sm text-slate-400 mt-2">
-          Sign in with the permanent admin account (veereshbandgar508@gmail.com) to manage clips,
-          UPI QR settings, and payment approvals.
+          Sign in with the permanent admin account (veereshbandgar508@gmail.com) to manage movies,
+          UPI QR settings, analytics, and payment approvals.
         </p>
       </div>
     );
@@ -176,14 +273,41 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     );
   }
 
-  async function handleApprove(req: PaymentRequest) {
+  async function handleEnableAlerts() {
+    const result = await requestNotificationPermission();
+    setNotifPermission(result);
+    triggerDeviceVibration([200, 100, 200]);
+    if (result === 'granted') {
+      setFeedback({
+        type: 'ok',
+        text: 'Payment alerts enabled with browser notifications and device vibration.',
+      });
+    } else if (result === 'denied') {
+      setFeedback({
+        type: 'err',
+        text: 'Browser notifications were blocked. Enable notifications in your browser site settings.',
+      });
+    }
+  }
+
+  async function handleAccept(req: PaymentRequest) {
     if (!user) return;
     setFeedback(null);
     setBusyId(req.id);
     try {
+      const statsRef = doc(db, 'stats', 'public');
+      let statsExists = false;
+      try {
+        const snap = await getDoc(statsRef);
+        statsExists = snap.exists();
+      } catch {
+        statsExists = false;
+      }
+
       const batch = writeBatch(db);
       const reqRef = doc(db, 'paymentRequests', req.id);
       const unlockRef = doc(db, 'users', req.userId, 'unlockedMovies', req.movieId);
+      const movieRef = doc(db, 'movies', req.movieId);
 
       batch.set(unlockRef, {
         movieId: req.movieId,
@@ -199,10 +323,28 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
         updatedAt: serverTimestamp(),
       });
 
+      batch.update(movieRef, {
+        soldCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (statsExists) {
+        batch.update(statsRef, {
+          totalSold: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(statsRef, {
+          totalUsers: Math.max(1, publicStats.totalUsers),
+          totalSold: 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       await batch.commit();
       setFeedback({
         type: 'ok',
-        text: `Approved ${req.userEmail} for ${req.movieTitle}. HD access unlocked immediately.`,
+        text: `Accepted ${req.userEmail} for ${req.movieTitle}. Unlocked instantly in their Library!`,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${req.id}`);
@@ -239,6 +381,98 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     }
   }
 
+  async function handleThumbnailUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setThumbBusy(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 640);
+      setForm((f) => ({ ...f, thumbnailUrl: dataUrl }));
+      setFeedback({ type: 'ok', text: 'Thumbnail image ready.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to process thumbnail image.',
+      });
+    } finally {
+      setThumbBusy(false);
+      e.target.value = '';
+    }
+  }
+
+  function handleVideoUpload(e: React.ChangeEvent<HTMLInputElement>, target: 'preview' | 'full') {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setFeedback(null);
+
+    if (!file.type.startsWith('video/')) {
+      setFeedback({ type: 'err', text: 'Please select a valid MP4, WebM, or MOV video file.' });
+      return;
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setFeedback({
+        type: 'err',
+        text: `File is ${formatBytes(file.size)}. Maximum allowed upload size is 1 GB.`,
+      });
+      return;
+    }
+
+    const setter = target === 'preview' ? setPreviewUpload : setMovieUpload;
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storageRef = ref(storage, `movies/${target}/${Date.now()}_${safeName}`);
+    const uploadTask = uploadBytesResumable(storageRef, file);
+
+    setter({ pct: 0, label: `0% · ${formatBytes(0)} / ${formatBytes(file.size)}` });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+        setter({
+          pct,
+          label: `${pct}% · ${formatBytes(snapshot.bytesTransferred)} / ${formatBytes(snapshot.totalBytes)}`,
+        });
+      },
+      (err) => {
+        setter(null);
+        console.error('Storage upload error:', err);
+        setFeedback({
+          type: 'err',
+          text: 'Direct video upload requires Firebase Storage to be enabled in Firebase Console (Storage → Get Started). You can also paste any high-speed HTTPS MP4 link right below.',
+        });
+      },
+      async () => {
+        try {
+          const url = await getDownloadURL(uploadTask.snapshot.ref);
+          if (target === 'preview') {
+            setForm((f) => ({ ...f, trailerUrl: url }));
+          } else {
+            setForm((f) => ({
+              ...f,
+              fullVideoUrl: url,
+              downloadUrl: f.downloadUrl || url,
+              fileSize: formatBytes(file.size),
+            }));
+          }
+          setFeedback({
+            type: 'ok',
+            text:
+              target === 'preview'
+                ? '15-second preview video uploaded successfully.'
+                : `Full movie uploaded (${formatBytes(file.size)}).`,
+          });
+        } catch {
+          setFeedback({ type: 'err', text: 'Upload finished but could not retrieve download URL.' });
+        } finally {
+          setter(null);
+        }
+      },
+    );
+  }
+
   async function handleEditClip(movie: Movie) {
     setFeedback(null);
     setEditingId(movie.id);
@@ -264,9 +498,10 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       trailerUrl: movie.trailerUrl,
       fullVideoUrl: streamData?.fullVideoUrl || '',
       downloadUrl: streamData?.downloadUrl || streamData?.fullVideoUrl || '',
-      resolution: streamData?.resolution || '1080p Full HD',
-      fileSize: streamData?.fileSize || '600 MB',
+      resolution: streamData?.resolution || '720p HD',
+      fileSize: streamData?.fileSize || '850 MB',
       price: movie.price,
+      aspectRatio: movie.aspectRatio || '16:9',
       featured: movie.featured,
     });
   }
@@ -280,20 +515,20 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       setFeedback({ type: 'err', text: 'Movie title is required.' });
       return;
     }
-    if (!isValidMediaUrl(form.thumbnailUrl)) {
-      setFeedback({ type: 'err', text: 'Enter a valid thumbnail URL (https:// or /src/assets/images/...).' });
+    if (!isValidThumbnailUrl(form.thumbnailUrl)) {
+      setFeedback({ type: 'err', text: 'Enter a valid thumbnail URL or upload a poster image.' });
       return;
     }
-    if (form.backdropUrl.trim() && !isValidMediaUrl(form.backdropUrl)) {
-      setFeedback({ type: 'err', text: 'Backdrop URL must start with https://, http://, or /src/assets/images/.' });
+    if (form.backdropUrl.trim() && !isValidThumbnailUrl(form.backdropUrl)) {
+      setFeedback({ type: 'err', text: 'Backdrop URL must be a valid image link.' });
       return;
     }
     if (!isValidMediaUrl(form.trailerUrl)) {
-      setFeedback({ type: 'err', text: 'Enter a valid Trailer Video URL.' });
+      setFeedback({ type: 'err', text: 'Enter a valid 15-Second Preview Video URL.' });
       return;
     }
     if (!isValidMediaUrl(form.fullVideoUrl)) {
-      setFeedback({ type: 'err', text: 'Enter a valid Full HD Video URL.' });
+      setFeedback({ type: 'err', text: 'Enter a valid Full Movie Video URL.' });
       return;
     }
 
@@ -324,13 +559,14 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
 
       const moviePayload: Record<string, unknown> = {
         title: form.title.trim().slice(0, 120),
-        synopsis: (form.synopsis.trim() || 'Stream this exclusive movie clip in Full HD.').slice(0, 800),
+        synopsis: (form.synopsis.trim() || 'Watch the 15s preview and unlock full 720p HD download.').slice(0, 800),
         genre: (form.genre.trim() || 'Drama').slice(0, 40),
-        duration: (form.duration.trim() || '12:00').slice(0, 24),
+        duration: (form.duration.trim() || '2h 00m').slice(0, 24),
         releaseYear: parsedYear,
         thumbnailUrl: form.thumbnailUrl.trim(),
         trailerUrl: form.trailerUrl.trim(),
         price: parsedPrice,
+        aspectRatio: form.aspectRatio,
         featured: Boolean(form.featured),
         updatedAt: serverTimestamp(),
       };
@@ -340,14 +576,20 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
 
       if (editingId) {
         batch.update(movieRef, moviePayload);
-        batch.update(streamRef, {
-          fullVideoUrl: form.fullVideoUrl.trim(),
-          downloadUrl: downloadTarget,
-          resolution: (form.resolution.trim() || '1080p Full HD').slice(0, 32),
-          fileSize: (form.fileSize.trim() || '600 MB').slice(0, 32),
-          updatedAt: serverTimestamp(),
-        });
+        batch.set(
+          streamRef,
+          {
+            movieId,
+            fullVideoUrl: form.fullVideoUrl.trim(),
+            downloadUrl: downloadTarget,
+            resolution: (form.resolution.trim() || '720p HD').slice(0, 32),
+            fileSize: (form.fileSize.trim() || '850 MB').slice(0, 32),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
       } else {
+        moviePayload.soldCount = 0;
         moviePayload.createdBy = user.uid;
         moviePayload.createdAt = serverTimestamp();
         batch.set(movieRef, moviePayload);
@@ -355,8 +597,8 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
           movieId,
           fullVideoUrl: form.fullVideoUrl.trim(),
           downloadUrl: downloadTarget,
-          resolution: (form.resolution.trim() || '1080p Full HD').slice(0, 32),
-          fileSize: (form.fileSize.trim() || '600 MB').slice(0, 32),
+          resolution: (form.resolution.trim() || '720p HD').slice(0, 32),
+          fileSize: (form.fileSize.trim() || '850 MB').slice(0, 32),
           updatedAt: serverTimestamp(),
         });
       }
@@ -366,7 +608,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       setEditingId(null);
       setFeedback({
         type: 'ok',
-        text: editingId ? 'Movie clip updated successfully.' : 'New movie clip published to catalog.',
+        text: editingId ? 'Movie updated successfully.' : 'New movie published to catalog.',
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'movies');
@@ -413,6 +655,8 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
           thumbnailUrl: item.movie.thumbnailUrl,
           trailerUrl: item.movie.trailerUrl,
           price: item.movie.price,
+          aspectRatio: item.movie.aspectRatio || '16:9',
+          soldCount: 0,
           featured: item.movie.featured,
           createdBy: user.uid,
           createdAt: serverTimestamp(),
@@ -430,7 +674,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       await batch.commit();
       setFeedback({
         type: 'ok',
-        text: 'Published all 5 starter movie clips and protected Full HD streams.',
+        text: 'Published 5 starter movies with 16:9 & 9:16 ratios and 720p HD streams.',
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'movies');
@@ -439,76 +683,34 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     }
   }
 
-  function handleQrFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleQrFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setFeedback({ type: 'err', text: 'Please select a PNG, JPG, or WebP QR code image.' });
-      return;
-    }
     setProcessingQr(true);
     setFeedback(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 560;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          setProcessingQr(false);
-          setFeedback({ type: 'err', text: 'Could not process image in browser.' });
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-
-        let dataUrl = canvas.toDataURL('image/webp', 0.88);
-        if (dataUrl.length > SCHEMA_LIMITS.qrCodeUrl.max) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        }
-        if (dataUrl.length > SCHEMA_LIMITS.qrCodeUrl.max) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.65);
-        }
-        if (!isValidQrCodeUrl(dataUrl)) {
-          setFeedback({
-            type: 'err',
-            text: 'Image is too large after compression. Try a smaller cropped QR screenshot.',
-          });
-        } else {
-          setQrCodeUrl(dataUrl);
-          setFeedback({
-            type: 'ok',
-            text: 'QR code image ready. Click "Save UPI Settings" to publish it.',
-          });
-        }
-        setProcessingQr(false);
-      };
-      img.onerror = () => {
-        setProcessingQr(false);
-        setFeedback({ type: 'err', text: 'Could not read that image file.' });
-      };
-      img.src = String(reader.result);
-    };
-    reader.onerror = () => {
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 560);
+      setQrCodeUrl(dataUrl);
+      setFeedback({
+        type: 'ok',
+        text: 'QR code image ready. Click "Save UPI Settings" to publish it.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not read QR image file.',
+      });
+    } finally {
       setProcessingQr(false);
-      setFeedback({ type: 'err', text: 'Failed to read selected file.' });
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      e.target.value = '';
+    }
   }
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
     if (!isValidUpiId(upiId)) {
-      setFeedback({ type: 'err', text: 'Enter a valid UPI ID (e.g., name@okaxis).' });
+      setFeedback({ type: 'err', text: 'Enter a valid UPI ID (e.g., veereshbandgar@okaxis).' });
       return;
     }
     if (!payeeName.trim()) {
@@ -519,7 +721,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     if (cleanQr && !isValidQrCodeUrl(cleanQr)) {
       setFeedback({
         type: 'err',
-        text: 'QR code must be a valid HTTPS image URL or uploaded PNG/JPG/WebP image under 300 KB.',
+        text: 'QR code must be a valid HTTPS URL or uploaded image under 300 KB.',
       });
       return;
     }
@@ -536,7 +738,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       await setDoc(doc(db, 'settings', 'payment'), payload);
       setFeedback({
         type: 'ok',
-        text: 'UPI ID and QR code settings updated across the checkout modal.',
+        text: 'FamPay/UPI ID and QR code updated across the checkout modal.',
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'settings/payment');
@@ -546,48 +748,68 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
   }
 
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 py-10 space-y-8">
-      {/* Header & KPI strip */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-8">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">
-            Admin Console
+            Admin Panel
           </h1>
           <p className="text-sm text-slate-400 mt-1.5">
-            Verify UPI UTR payments, unlock HD downloads, and publish movie clips.
+            Upload movies up to 1 GB, configure FamPay/UPI QR, track users & sales, and accept
+            payments instantly.
           </p>
         </div>
 
-        {stats.clips === 0 && (
-          <button
-            type="button"
-            onClick={handleSeedStarterCatalog}
-            disabled={seeding}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Film className="w-4 h-4" />}
-            Publish Starter Catalog (5 Clips)
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {notifPermission !== 'unsupported' && (
+            <button
+              type="button"
+              onClick={() => void handleEnableAlerts()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F1117] hover:bg-[#1A1F2E] border border-white/10 text-xs font-medium text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Bell className="w-3.5 h-3.5 text-blue-400" />
+              {notifPermission === 'granted' ? 'Payment Alerts On' : 'Enable Payment Alerts'}
+            </button>
+          )}
+
+          {stats.clips === 0 && (
+            <button
+              type="button"
+              onClick={() => void handleSeedStarterCatalog()}
+              disabled={seeding}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {seeding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+              Publish Starter Catalog (5 Movies)
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* 3-Metric Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-y border-white/[0.08] py-6">
+      {/* Live Admin Metrics */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 border-y border-white/[0.08] py-5">
         <div>
-          <p className="text-xs text-slate-400">Published Clips</p>
-          <p className="font-display text-3xl font-bold text-white mt-1 tabular-nums">
-            {stats.clips}
+          <p className="text-xs text-slate-400">App Downloads / Users</p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-white mt-1 tabular-nums">
+            {publicStats.totalUsers}
           </p>
         </div>
         <div>
-          <p className="text-xs text-slate-400">Pending Payment Requests</p>
-          <p className="font-display text-3xl font-bold text-amber-300 mt-1 tabular-nums">
+          <p className="text-xs text-slate-400">Active Users Online</p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-emerald-300 mt-1 tabular-nums">
+            {Math.max(1, activeOnline)}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-slate-400">Pending Payments</p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-amber-300 mt-1 tabular-nums">
             {stats.pending}
           </p>
         </div>
         <div>
-          <p className="text-xs text-slate-400">Approved Revenue</p>
-          <p className="font-display text-3xl font-bold text-emerald-300 mt-1 tabular-nums">
+          <p className="text-xs text-slate-400">Total Revenue Earned</p>
+          <p className="font-display text-2xl sm:text-3xl font-bold text-blue-300 mt-1 tabular-nums">
             {formatCurrencyINR(stats.approvedRevenue)}
           </p>
         </div>
@@ -614,34 +836,27 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       )}
 
       {/* Segmented Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0F1117] border border-white/[0.08]">
-        <button
-          type="button"
-          onClick={() => setActiveTab('requests')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeTab === 'requests' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Payment Requests ({stats.pending})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('clips')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeTab === 'clips' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Manage Clips ({stats.clips})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeTab === 'settings' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          UPI Settings
-        </button>
+      <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0F1117] border border-white/[0.08] overflow-x-auto">
+        {(
+          [
+            { id: 'requests', label: `Payments (${stats.pending})` },
+            { id: 'sales', label: 'Movie Sales' },
+            { id: 'users', label: 'User List' },
+            { id: 'clips', label: `Movies (${stats.clips})` },
+            { id: 'settings', label: 'UPI & QR' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === tab.id ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {/* Tab 1: Payment Requests */}
@@ -659,7 +874,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                     : 'bg-[#0F1117] border border-white/[0.08] text-slate-400 hover:text-white'
                 }`}
               >
-                {status}
+                {status === 'approved' ? 'Accepted' : status}
               </button>
             ))}
           </div>
@@ -670,12 +885,12 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl bg-[#0F1117] border border-white/[0.08]">
-              <table className="w-full text-left text-sm min-w-[820px]">
+              <table className="w-full text-left text-sm min-w-[880px]">
                 <thead className="border-b border-white/[0.08] text-xs text-slate-400">
                   <tr>
-                    <th className="py-3.5 px-5 font-medium">User Email</th>
-                    <th className="py-3.5 px-5 font-medium">Clip</th>
-                    <th className="py-3.5 px-5 font-medium">UTR Number</th>
+                    <th className="py-3.5 px-5 font-medium">Buyer</th>
+                    <th className="py-3.5 px-5 font-medium">Movie</th>
+                    <th className="py-3.5 px-5 font-medium">Buyer UPI / UTR</th>
                     <th className="py-3.5 px-5 font-medium">Amount</th>
                     <th className="py-3.5 px-5 font-medium">Submitted</th>
                     <th className="py-3.5 px-5 font-medium">Status</th>
@@ -687,14 +902,21 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                     <React.Fragment key={req.id}>
                       <tr className="hover:bg-white/[0.02] transition-colors">
                         <td className="py-4 px-5">
-                          <p className="text-white font-medium">{req.userEmail}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">{req.userName}</p>
+                          <p className="text-white font-medium">{req.userName}</p>
+                          <p className="text-xs text-slate-400 mt-0.5">{req.userEmail}</p>
                         </td>
                         <td className="py-4 px-5 text-slate-200">{req.movieTitle}</td>
-                        <td className="py-4 px-5 font-mono text-xs text-slate-100 tabular-nums tracking-wider">
-                          {req.utrNumber}
+                        <td className="py-4 px-5">
+                          <p className="font-mono text-xs text-slate-100 tabular-nums">
+                            {req.utrNumber}
+                          </p>
+                          {req.payerUpiId && (
+                            <p className="font-mono text-[11px] text-slate-400 mt-0.5">
+                              {req.payerUpiId}
+                            </p>
+                          )}
                         </td>
-                        <td className="py-4 px-5 text-slate-200 tabular-nums">
+                        <td className="py-4 px-5 text-slate-200 tabular-nums font-semibold">
                           {formatCurrencyINR(req.amount)}
                         </td>
                         <td className="py-4 px-5 text-xs text-slate-400 tabular-nums">
@@ -710,7 +932,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                           {req.status === 'approved' && (
                             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              Approved
+                              Accepted
                             </span>
                           )}
                           {req.status === 'rejected' && (
@@ -725,16 +947,16 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                             <div className="inline-flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleApprove(req)}
+                                onClick={() => void handleAccept(req)}
                                 disabled={busyId === req.id}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                               >
                                 {busyId === req.id ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 ) : (
                                   <Check className="w-3.5 h-3.5" />
                                 )}
-                                Approve
+                                Accept
                               </button>
                               <button
                                 type="button"
@@ -750,7 +972,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                               </button>
                             </div>
                           ) : (
-                            <span className="text-xs text-slate-500">Reviewed</span>
+                            <span className="text-xs text-slate-500">Completed</span>
                           )}
                         </td>
                       </tr>
@@ -762,13 +984,13 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                                 type="text"
                                 value={rejectReason}
                                 onChange={(e) => setRejectReason(e.target.value)}
-                                placeholder="Optional reason shown to user (e.g., UTR not found in bank statement)"
+                                placeholder="Optional reason shown to user (e.g., UTR not matched)"
                                 maxLength={300}
                                 className="flex-1 px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-rose-500"
                               />
                               <button
                                 type="button"
-                                onClick={() => handleReject(req)}
+                                onClick={() => void handleReject(req)}
                                 disabled={busyId === req.id}
                                 className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                               >
@@ -794,17 +1016,145 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
         </div>
       )}
 
-      {/* Tab 2: Add / Manage Movie Clips */}
+      {/* Tab 2: Movie Sales Breakdown */}
+      {activeTab === 'sales' && (
+        <div className="space-y-8">
+          <section className="space-y-4">
+            <h2 className="font-display text-lg font-semibold text-white">
+              Revenue per Movie
+            </h2>
+            <div className="overflow-x-auto rounded-xl bg-[#0F1117] border border-white/[0.08]">
+              <table className="w-full text-left text-sm min-w-[540px]">
+                <thead className="border-b border-white/[0.08] text-xs text-slate-400">
+                  <tr>
+                    <th className="py-3.5 px-5 font-medium">Movie</th>
+                    <th className="py-3.5 px-5 font-medium">Copies Sold</th>
+                    <th className="py-3.5 px-5 font-medium text-right">Total Revenue</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06]">
+                  {movieSalesBreakdown.map((row) => (
+                    <tr key={row.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3.5 px-5 text-white font-medium">{row.title}</td>
+                      <td className="py-3.5 px-5 text-slate-300 tabular-nums">{row.units}</td>
+                      <td className="py-3.5 px-5 text-emerald-300 font-semibold tabular-nums text-right">
+                        {formatCurrencyINR(row.revenue)}
+                      </td>
+                    </tr>
+                  ))}
+                  {movieSalesBreakdown.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="py-8 px-5 text-center text-slate-400">
+                        No movie sales recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="space-y-4">
+            <h2 className="font-display text-lg font-semibold text-white">
+              Detailed Buyer Ledger ({approvedRequests.length})
+            </h2>
+            <div className="overflow-x-auto rounded-xl bg-[#0F1117] border border-white/[0.08]">
+              <table className="w-full text-left text-sm min-w-[780px]">
+                <thead className="border-b border-white/[0.08] text-xs text-slate-400">
+                  <tr>
+                    <th className="py-3.5 px-5 font-medium">Buyer Name</th>
+                    <th className="py-3.5 px-5 font-medium">Email ID</th>
+                    <th className="py-3.5 px-5 font-medium">UPI ID / Ref</th>
+                    <th className="py-3.5 px-5 font-medium">Movie Bought</th>
+                    <th className="py-3.5 px-5 font-medium">Amount</th>
+                    <th className="py-3.5 px-5 font-medium">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06]">
+                  {approvedRequests.map((req) => (
+                    <tr key={req.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3.5 px-5 text-white font-medium">{req.userName}</td>
+                      <td className="py-3.5 px-5 text-slate-300">{req.userEmail}</td>
+                      <td className="py-3.5 px-5 font-mono text-xs text-slate-300">
+                        {req.payerUpiId || req.utrNumber}
+                      </td>
+                      <td className="py-3.5 px-5 text-slate-200">{req.movieTitle}</td>
+                      <td className="py-3.5 px-5 text-emerald-300 font-semibold tabular-nums">
+                        {formatCurrencyINR(req.amount)}
+                      </td>
+                      <td className="py-3.5 px-5 text-xs text-slate-400 tabular-nums">
+                        {formatTimestamp(req.reviewedAt || req.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                  {approvedRequests.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 px-5 text-center text-slate-400">
+                        Accepted purchases will appear here automatically.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Tab 3: Registered User List */}
+      {activeTab === 'users' && (
+        <div className="space-y-4">
+          <h2 className="font-display text-lg font-semibold text-white">
+            Registered Users ({usersList.length})
+          </h2>
+          {loadingUsers ? (
+            <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-10 text-center text-slate-400 text-sm">
+              Loading registered users...
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl bg-[#0F1117] border border-white/[0.08]">
+              <table className="w-full text-left text-sm min-w-[560px]">
+                <thead className="border-b border-white/[0.08] text-xs text-slate-400">
+                  <tr>
+                    <th className="py-3.5 px-5 font-medium">Name</th>
+                    <th className="py-3.5 px-5 font-medium">Email ID</th>
+                    <th className="py-3.5 px-5 font-medium">Joined</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06]">
+                  {usersList.map((u) => (
+                    <tr key={u.uid} className="hover:bg-white/[0.02]">
+                      <td className="py-3.5 px-5 text-white font-medium">{u.displayName}</td>
+                      <td className="py-3.5 px-5 text-slate-300">{u.email}</td>
+                      <td className="py-3.5 px-5 text-xs text-slate-400 tabular-nums">
+                        {formatTimestamp(u.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                  {usersList.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="py-8 px-5 text-center text-slate-400">
+                        No registered users found yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: Add / Manage Movies */}
       {activeTab === 'clips' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Add/Edit Form */}
           <form
             onSubmit={handleSaveClip}
-            className="lg:col-span-5 rounded-xl bg-[#0F1117] border border-white/[0.08] p-6 space-y-4"
+            className="lg:col-span-6 rounded-xl bg-[#0F1117] border border-white/[0.08] p-5 sm:p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-semibold text-white">
-                {editingId ? 'Edit Movie Clip' : 'Add New Movie Clip'}
+                {editingId ? 'Edit Movie' : 'Upload / Add New Movie'}
               </h2>
               {editingId && (
                 <button
@@ -820,10 +1170,10 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
               )}
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <div>
                 <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-title">
-                  Title
+                  Movie Title
                 </label>
                 <input
                   id="clip-title"
@@ -837,7 +1187,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-genre">
                     Genre
@@ -863,7 +1213,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                     maxLength={24}
                     value={form.duration}
                     onChange={(e) => setForm((f) => ({ ...f, duration: e.target.value }))}
-                    placeholder="14:20"
+                    placeholder="2h 15m"
                     className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
                   />
                 </div>
@@ -882,11 +1232,30 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                     className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-ratio">
+                    Aspect Ratio
+                  </label>
+                  <select
+                    id="clip-ratio"
+                    value={form.aspectRatio}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        aspectRatio: e.target.value === '9:16' ? '9:16' : '16:9',
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value="16:9">16:9 Landscape</option>
+                    <option value="9:16">9:16 Vertical</option>
+                  </select>
+                </div>
               </div>
 
               <div>
                 <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-synopsis">
-                  Synopsis
+                  Description
                 </label>
                 <textarea
                   id="clip-synopsis"
@@ -895,31 +1264,64 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   maxLength={800}
                   value={form.synopsis}
                   onChange={(e) => setForm((f) => ({ ...f, synopsis: e.target.value }))}
-                  placeholder="Short description shown on the Watch page..."
+                  placeholder="Short description shown on the movie page..."
                   className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
                 />
               </div>
 
+              {/* Thumbnail URL or Upload */}
               <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-thumb">
-                  Thumbnail URL (Poster 3:4)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs text-slate-300" htmlFor="clip-thumb">
+                    Thumbnail Image (URL or Upload)
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
+                    {thumbBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Upload className="w-3 h-3" />
+                    )}
+                    Upload Image
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => void handleThumbnailUpload(e)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
                 <input
                   id="clip-thumb"
                   type="text"
                   required
-                  maxLength={500}
-                  value={form.thumbnailUrl}
+                  value={form.thumbnailUrl.startsWith('data:') ? '' : form.thumbnailUrl}
                   onChange={(e) => setForm((f) => ({ ...f, thumbnailUrl: e.target.value }))}
-                  placeholder="https://... or /src/assets/images/..."
+                  placeholder={
+                    form.thumbnailUrl.startsWith('data:')
+                      ? 'Uploaded image attached'
+                      : 'https://... or /src/assets/images/...'
+                  }
                   className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-trailer">
-                  Trailer Video URL (MP4 or YouTube)
-                </label>
+              {/* 15-Second Preview Clip */}
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-200" htmlFor="clip-trailer">
+                    15-Second Preview Clip (Link or Upload)
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    Upload Video
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={(e) => handleVideoUpload(e, 'preview')}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
                 <input
                   id="clip-trailer"
                   type="text"
@@ -927,15 +1329,41 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   maxLength={500}
                   value={form.trailerUrl}
                   onChange={(e) => setForm((f) => ({ ...f, trailerUrl: e.target.value }))}
-                  placeholder="https://example.com/trailer.mp4"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
+                  placeholder="https://example.com/preview-15s.mp4"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
                 />
+                {previewUpload && (
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#2563EB] transition-all"
+                        style={{ width: `${previewUpload.pct}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      Uploading preview: {previewUpload.label}
+                    </p>
+                  </div>
+                )}
               </div>
 
-              <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-full">
-                  Full HD Video URL (Protected)
-                </label>
+              {/* Full Movie File (Up to 1 GB) */}
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-200" htmlFor="clip-full">
+                    Full Movie File — 720p HD (Up to 1 GB or Link)
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    Upload (≤ 1 GB)
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={(e) => handleVideoUpload(e, 'full')}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
                 <input
                   id="clip-full"
                   type="text"
@@ -943,24 +1371,22 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   maxLength={500}
                   value={form.fullVideoUrl}
                   onChange={(e) => setForm((f) => ({ ...f, fullVideoUrl: e.target.value }))}
-                  placeholder="https://example.com/full-hd.mp4"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
+                  placeholder="https://example.com/full-movie-720p.mp4"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
                 />
-              </div>
-
-              <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-download">
-                  Download URL (Optional, defaults to Full HD URL)
-                </label>
-                <input
-                  id="clip-download"
-                  type="text"
-                  maxLength={500}
-                  value={form.downloadUrl}
-                  onChange={(e) => setForm((f) => ({ ...f, downloadUrl: e.target.value }))}
-                  placeholder="https://example.com/download-hd.mp4"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
-                />
+                {movieUpload && (
+                  <div className="space-y-1">
+                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all"
+                        style={{ width: `${movieUpload.pct}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] font-mono text-emerald-300 tabular-nums">
+                      Uploading full movie: {movieUpload.label}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-3">
@@ -1015,13 +1441,13 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   onChange={(e) => setForm((f) => ({ ...f, featured: e.target.checked }))}
                   className="rounded border-white/20 bg-[#07080B] accent-[#2563EB]"
                 />
-                Feature this clip in the hero spotlight
+                Feature this movie in the hero spotlight
               </label>
             </div>
 
             <button
               type="submit"
-              disabled={savingMovie}
+              disabled={savingMovie || Boolean(previewUpload) || Boolean(movieUpload)}
               className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
             >
               {savingMovie ? (
@@ -1029,12 +1455,12 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
               ) : (
                 <Plus className="w-4 h-4" />
               )}
-              {editingId ? 'Save Changes' : 'Publish Movie Clip'}
+              {editingId ? 'Save Changes' : 'Publish Movie'}
             </button>
           </form>
 
-          {/* Existing Clips List */}
-          <div className="lg:col-span-7 space-y-4">
+          {/* Existing Movies List */}
+          <div className="lg:col-span-6 space-y-4">
             <h2 className="font-display text-lg font-semibold text-white">
               Live Catalog ({stats.clips})
             </h2>
@@ -1042,17 +1468,17 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
             {stats.clips === 0 ? (
               <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-8 text-center space-y-4">
                 <p className="text-sm text-slate-400">
-                  Your Firestore catalog is empty. Add a movie clip using the form or publish the 5
-                  starter clips with generated artwork in one click.
+                  Your Firestore catalog is empty. Add a movie using the form or publish the 5
+                  starter movies in one click.
                 </p>
                 <button
                   type="button"
-                  onClick={handleSeedStarterCatalog}
+                  onClick={() => void handleSeedStarterCatalog()}
                   disabled={seeding}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
                   {seeding && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Publish Starter Catalog (5 Clips)
+                  Publish Starter Catalog (5 Movies)
                 </button>
               </div>
             ) : (
@@ -1076,13 +1502,14 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                           {movie.featured ? ' · Featured' : ''}
                         </h3>
                         <p className="text-xs text-slate-400 mt-0.5 tabular-nums truncate">
-                          {movie.genre} · {movie.duration} · {formatCurrencyINR(movie.price)}
+                          {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'} · Sold:{' '}
+                          {movie.soldCount ?? 0} · {formatCurrencyINR(movie.price)}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleEditClip(movie)}
+                          onClick={() => void handleEditClip(movie)}
                           className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                           aria-label={`Edit ${movie.title}`}
                         >
@@ -1090,7 +1517,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteClip(movie)}
+                          onClick={() => void handleDeleteClip(movie)}
                           disabled={busyId === movie.id}
                           className="p-2 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           aria-label={`Delete ${movie.title}`}
@@ -1110,7 +1537,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
         </div>
       )}
 
-      {/* Tab 3: UPI Settings & QR Upload */}
+      {/* Tab 5: UPI & QR Settings */}
       {activeTab === 'settings' && (
         <form
           onSubmit={handleSaveSettings}
@@ -1118,11 +1545,12 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
         >
           <div>
             <h2 className="font-display text-lg font-semibold text-white">
-              UPI Payment & QR Code Settings
+              FamPay / UPI QR Code Settings
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Upload your own UPI QR code image and set your UPI ID. If no image is uploaded,
-              CineVault automatically generates a scannable QR code from your UPI ID.
+              Upload your FamPay or UPI QR code image and configure your UPI ID (default:
+              veereshbandgar@okaxis). Dynamic deep-link payment buttons automatically pre-fill each
+              movie&apos;s exact price.
             </p>
           </div>
 
@@ -1154,7 +1582,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   maxLength={80}
                   value={payeeName}
                   onChange={(e) => setPayeeName(e.target.value)}
-                  placeholder="CineVault Studios"
+                  placeholder="CineVault"
                   className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
                 />
               </div>
@@ -1168,13 +1596,12 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   type="text"
                   value={qrCodeUrl.startsWith('data:') ? '' : qrCodeUrl}
                   onChange={(e) => setQrCodeUrl(e.target.value)}
-                  placeholder="https://... or upload below"
+                  placeholder="https://... or upload on the right"
                   className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 font-mono text-xs text-white focus:outline-none focus:border-[#2563EB]"
                 />
               </div>
             </div>
 
-            {/* QR Code Upload & Live Preview */}
             <div className="flex flex-col items-center rounded-xl bg-[#07080B] border border-white/[0.08] p-5 text-center space-y-4">
               {qrCodeUrl ? (
                 <div className="p-2.5 rounded-xl bg-white shadow-lg">
@@ -1188,7 +1615,8 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                 <div className="w-44 h-44 rounded-xl border border-dashed border-white/15 flex flex-col items-center justify-center p-4 text-slate-500">
                   <Upload className="w-6 h-6 mb-2" />
                   <p className="text-xs leading-relaxed">
-                    No custom QR uploaded. Checkout uses auto-generated QR from your UPI ID.
+                    No custom QR uploaded. Checkout auto-generates a dynamic QR with exact movie
+                    price.
                   </p>
                 </div>
               )}
@@ -1204,7 +1632,7 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
-                    onChange={handleQrFileChange}
+                    onChange={(e) => void handleQrFileChange(e)}
                     className="hidden"
                   />
                 </label>

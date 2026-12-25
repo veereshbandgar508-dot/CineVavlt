@@ -7,11 +7,15 @@
 }
 
 @layer base {
-  html {
+  html,
+  body {
     background-color: #07080B;
     color: #F1F5F9;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    touch-action: manipulation;
+    overscroll-behavior-y: none;
+    -webkit-text-size-adjust: 100%;
   }
 
   h1, h2, h3, .font-display {

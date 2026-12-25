@@ -21,10 +21,11 @@ export function MovieCard({
   onOpenWatch,
 }: MovieCardProps) {
   const [imgError, setImgError] = useState(false);
+  const sold = Number(movie.soldCount ?? 0);
 
   return (
     <article className="group flex flex-col bg-[#0F1117] rounded-xl overflow-hidden border border-white/[0.08] hover:border-white/20 transition-colors">
-      {/* Poster Thumbnail (3:4 vertical cinema ratio) */}
+      {/* Poster Thumbnail */}
       <button
         type="button"
         onClick={() => onOpenWatch(movie)}
@@ -48,15 +49,13 @@ export function MovieCard({
           </div>
         )}
 
-        {/* Measured contrast scrim at bottom */}
-        <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#0F1117] via-[#0F1117]/60 to-transparent pointer-events-none" />
+        <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#0F1117] via-[#0F1117]/65 to-transparent pointer-events-none" />
 
-        {/* Duration text tucked quietly at bottom-right */}
-        <span className="absolute bottom-3 right-3 text-xs font-mono tabular-nums text-slate-100/90 drop-shadow">
-          {movie.duration}
-        </span>
+        <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-xs font-mono tabular-nums text-slate-100/95 drop-shadow">
+          <span>Sold: {sold}</span>
+          <span>{movie.duration}</span>
+        </div>
 
-        {/* Unlocked / Pending quiet indicator text at top-left (no pill box) */}
         {unlocked && (
           <div className="absolute inset-x-0 top-0 p-3 bg-gradient-to-b from-black/75 to-transparent flex items-center gap-1.5 text-xs font-medium text-emerald-300">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -71,7 +70,7 @@ export function MovieCard({
         )}
       </button>
 
-      {/* Content zone */}
+      {/* Content */}
       <div className="flex flex-col flex-1 p-4">
         <button
           type="button"
@@ -83,10 +82,9 @@ export function MovieCard({
           </h3>
         </button>
         <p className="text-xs text-slate-400 mt-1 tabular-nums truncate">
-          {movie.genre} · {movie.releaseYear} · {formatCurrencyINR(movie.price)}
+          {movie.genre} · {movie.aspectRatio || '16:9'} · {formatCurrencyINR(movie.price)}
         </p>
 
-        {/* Actions */}
         <div className="mt-auto pt-4 flex flex-col gap-2">
           <button
             type="button"
@@ -94,7 +92,7 @@ export function MovieCard({
             className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-slate-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            Watch Trailer
+            15s Preview
           </button>
 
           {unlocked ? (
@@ -122,7 +120,7 @@ export function MovieCard({
               className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
             >
               <Lock className="w-3.5 h-3.5" />
-              Buy Full Access · {formatCurrencyINR(movie.price)}
+              Buy Now - {formatCurrencyINR(movie.price)}
             </button>
           )}
         </div>
