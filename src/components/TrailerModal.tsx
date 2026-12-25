@@ -47,6 +47,7 @@ export function TrailerModal({
               {movie.title} — 15s Preview
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+              {movie.language ? `${movie.language} · ` : ''}
               {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'} · Sold:{' '}
               {movie.soldCount ?? 0}
             </p>
@@ -90,7 +91,7 @@ export function TrailerModal({
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
-                Watch 720p HD
+                Watch HD (720p/1080p)
               </button>
             ) : hasPending ? (
               <button

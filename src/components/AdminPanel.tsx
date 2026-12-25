@@ -9,7 +9,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
@@ -73,6 +72,7 @@ const EMPTY_FORM: MovieFormInput = {
   title: '',
   synopsis: '',
   genre: 'Thriller',
+  language: 'Hindi',
   duration: '2h 15m',
   releaseYear: new Date().getFullYear(),
   thumbnailUrl: '/src/assets/images/poster_monsoon_drift_1798210578891.jpg',
@@ -80,7 +80,7 @@ const EMPTY_FORM: MovieFormInput = {
   trailerUrl: '',
   fullVideoUrl: '',
   downloadUrl: '',
-  resolution: '720p HD',
+  resolution: '1080p Full HD',
   fileSize: '850 MB',
   price: DEFAULT_PRICE_INR,
   aspectRatio: '16:9',
@@ -114,9 +114,11 @@ export function AdminPanel({
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
 
-  // Movie form state
+  // Movie form & floating + modal state
   const [form, setForm] = useState<MovieFormInput>(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [movieModalOpen, setMovieModalOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [savingMovie, setSavingMovie] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [thumbBusy, setThumbBusy] = useState(false);
@@ -304,17 +306,27 @@ export function AdminPanel({
         statsExists = false;
       }
 
+      const unlockRef = doc(db, 'users', req.userId, 'unlockedMovies', req.movieId);
+      let alreadyUnlockedDoc = false;
+      try {
+        const unlockSnap = await getDoc(unlockRef);
+        alreadyUnlockedDoc = unlockSnap.exists();
+      } catch {
+        alreadyUnlockedDoc = false;
+      }
+
       const batch = writeBatch(db);
       const reqRef = doc(db, 'paymentRequests', req.id);
-      const unlockRef = doc(db, 'users', req.userId, 'unlockedMovies', req.movieId);
       const movieRef = doc(db, 'movies', req.movieId);
 
-      batch.set(unlockRef, {
-        movieId: req.movieId,
-        paymentRequestId: req.id,
-        grantedBy: user.uid,
-        unlockedAt: serverTimestamp(),
-      });
+      if (!alreadyUnlockedDoc) {
+        batch.set(unlockRef, {
+          movieId: req.movieId,
+          paymentRequestId: req.id,
+          grantedBy: user.uid,
+          unlockedAt: serverTimestamp(),
+        });
+      }
 
       batch.update(reqRef, {
         status: 'approved',
@@ -367,12 +379,19 @@ export function AdminPanel({
       const cleanReason = rejectReason.trim().slice(0, 300);
       if (cleanReason) payload.rejectionReason = cleanReason;
 
-      await updateDoc(doc(db, 'paymentRequests', req.id), payload);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'paymentRequests', req.id), payload);
+      if (req.autoUnlocked) {
+        batch.delete(doc(db, 'users', req.userId, 'unlockedMovies', req.movieId));
+      }
+      await batch.commit();
       setRejectingId(null);
       setRejectReason('');
       setFeedback({
         type: 'ok',
-        text: `Rejected payment request from ${req.userEmail}.`,
+        text: req.autoUnlocked
+          ? `Rejected payment & revoked access for ${req.userEmail}.`
+          : `Rejected payment request from ${req.userEmail}.`,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `paymentRequests/${req.id}`);
@@ -491,6 +510,7 @@ export function AdminPanel({
       title: movie.title,
       synopsis: movie.synopsis,
       genre: movie.genre,
+      language: movie.language === 'Kannada' ? 'Kannada' : 'Hindi',
       duration: movie.duration,
       releaseYear: movie.releaseYear,
       thumbnailUrl: movie.thumbnailUrl,
@@ -498,12 +518,20 @@ export function AdminPanel({
       trailerUrl: movie.trailerUrl,
       fullVideoUrl: streamData?.fullVideoUrl || '',
       downloadUrl: streamData?.downloadUrl || streamData?.fullVideoUrl || '',
-      resolution: streamData?.resolution || '720p HD',
+      resolution: streamData?.resolution || '1080p Full HD',
       fileSize: streamData?.fileSize || '850 MB',
       price: movie.price,
       aspectRatio: movie.aspectRatio || '16:9',
       featured: movie.featured,
     });
+    setMovieModalOpen(true);
+  }
+
+  function handleOpenNewMovieModal() {
+    setFeedback(null);
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setMovieModalOpen(true);
   }
 
   async function handleSaveClip(e: React.FormEvent) {
@@ -559,8 +587,9 @@ export function AdminPanel({
 
       const moviePayload: Record<string, unknown> = {
         title: form.title.trim().slice(0, 120),
-        synopsis: (form.synopsis.trim() || 'Watch the 15s preview and unlock full 720p HD download.').slice(0, 800),
+        synopsis: (form.synopsis.trim() || 'Watch the 15s preview and unlock full HD download.').slice(0, 800),
         genre: (form.genre.trim() || 'Drama').slice(0, 40),
+        language: form.language,
         duration: (form.duration.trim() || '2h 00m').slice(0, 24),
         releaseYear: parsedYear,
         thumbnailUrl: form.thumbnailUrl.trim(),
@@ -606,6 +635,8 @@ export function AdminPanel({
       await batch.commit();
       setForm(EMPTY_FORM);
       setEditingId(null);
+      setMovieModalOpen(false);
+      setActiveTab('clips');
       setFeedback({
         type: 'ok',
         text: editingId ? 'Movie updated successfully.' : 'New movie published to catalog.',
@@ -628,7 +659,9 @@ export function AdminPanel({
       if (editingId === movie.id) {
         setEditingId(null);
         setForm(EMPTY_FORM);
+        setMovieModalOpen(false);
       }
+      setConfirmDeleteId(null);
       setFeedback({ type: 'ok', text: `Deleted "${movie.title}" from catalog.` });
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `movies/${movie.id}`);
@@ -650,6 +683,7 @@ export function AdminPanel({
           title: item.movie.title,
           synopsis: item.movie.synopsis,
           genre: item.movie.genre,
+          language: item.movie.language || 'Hindi',
           duration: item.movie.duration,
           releaseYear: item.movie.releaseYear,
           thumbnailUrl: item.movie.thumbnailUrl,
@@ -842,7 +876,7 @@ export function AdminPanel({
             { id: 'requests', label: `Payments (${stats.pending})` },
             { id: 'sales', label: 'Movie Sales' },
             { id: 'users', label: 'User List' },
-            { id: 'clips', label: `Movies (${stats.clips})` },
+            { id: 'clips', label: `Manage Clips (${stats.clips})` },
             { id: 'settings', label: 'UPI & QR' },
           ] as const
         ).map((tab) => (
@@ -926,7 +960,7 @@ export function AdminPanel({
                           {req.status === 'pending' && (
                             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300">
                               <Clock className="w-3.5 h-3.5" />
-                              Pending
+                              {req.autoUnlocked ? 'Auto-Unlocked · Audit' : 'Pending'}
                             </span>
                           )}
                           {req.status === 'approved' && (
@@ -994,7 +1028,7 @@ export function AdminPanel({
                                 disabled={busyId === req.id}
                                 className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                               >
-                                Confirm Reject
+                                {req.autoUnlocked ? 'Reject & Revoke' : 'Confirm Reject'}
                               </button>
                               <button
                                 type="button"
@@ -1145,351 +1179,55 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* Tab 4: Add / Manage Movies */}
+      {/* Tab 4: Manage Clips */}
       {activeTab === 'clips' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          <form
-            onSubmit={handleSaveClip}
-            className="lg:col-span-6 rounded-xl bg-[#0F1117] border border-white/[0.08] p-5 sm:p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-semibold text-white">
-                {editingId ? 'Edit Movie' : 'Upload / Add New Movie'}
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-white">
+                Manage Clips ({stats.clips})
               </h2>
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingId(null);
-                    setForm(EMPTY_FORM);
-                  }}
-                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
+              <p className="text-xs text-slate-400 mt-0.5">
+                Use the + button to upload a new Hindi or Kannada movie, or Edit / Delete existing
+                titles below.
+              </p>
             </div>
-
-            <div className="space-y-3.5">
-              <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-title">
-                  Movie Title
-                </label>
-                <input
-                  id="clip-title"
-                  type="text"
-                  required
-                  maxLength={120}
-                  value={form.title}
-                  onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-                  placeholder="Monsoon Drift"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-genre">
-                    Genre
-                  </label>
-                  <input
-                    id="clip-genre"
-                    type="text"
-                    required
-                    maxLength={40}
-                    value={form.genre}
-                    onChange={(e) => setForm((f) => ({ ...f, genre: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-duration">
-                    Duration
-                  </label>
-                  <input
-                    id="clip-duration"
-                    type="text"
-                    required
-                    maxLength={24}
-                    value={form.duration}
-                    onChange={(e) => setForm((f) => ({ ...f, duration: e.target.value }))}
-                    placeholder="2h 15m"
-                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-price">
-                    Price (₹)
-                  </label>
-                  <input
-                    id="clip-price"
-                    type="number"
-                    min={1}
-                    max={100000}
-                    required
-                    value={form.price}
-                    onChange={(e) => setForm((f) => ({ ...f, price: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-ratio">
-                    Aspect Ratio
-                  </label>
-                  <select
-                    id="clip-ratio"
-                    value={form.aspectRatio}
-                    onChange={(e) =>
-                      setForm((f) => ({
-                        ...f,
-                        aspectRatio: e.target.value === '9:16' ? '9:16' : '16:9',
-                      }))
-                    }
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                  >
-                    <option value="16:9">16:9 Landscape</option>
-                    <option value="9:16">9:16 Vertical</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-synopsis">
-                  Description
-                </label>
-                <textarea
-                  id="clip-synopsis"
-                  rows={2}
-                  required
-                  maxLength={800}
-                  value={form.synopsis}
-                  onChange={(e) => setForm((f) => ({ ...f, synopsis: e.target.value }))}
-                  placeholder="Short description shown on the movie page..."
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
-              {/* Thumbnail URL or Upload */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs text-slate-300" htmlFor="clip-thumb">
-                    Thumbnail Image (URL or Upload)
-                  </label>
-                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
-                    {thumbBusy ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Upload className="w-3 h-3" />
-                    )}
-                    Upload Image
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={(e) => void handleThumbnailUpload(e)}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                <input
-                  id="clip-thumb"
-                  type="text"
-                  required
-                  value={form.thumbnailUrl.startsWith('data:') ? '' : form.thumbnailUrl}
-                  onChange={(e) => setForm((f) => ({ ...f, thumbnailUrl: e.target.value }))}
-                  placeholder={
-                    form.thumbnailUrl.startsWith('data:')
-                      ? 'Uploaded image attached'
-                      : 'https://... or /src/assets/images/...'
-                  }
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
-              {/* 15-Second Preview Clip */}
-              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-200" htmlFor="clip-trailer">
-                    15-Second Preview Clip (Link or Upload)
-                  </label>
-                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
-                    <Upload className="w-3 h-3" />
-                    Upload Video
-                    <input
-                      type="file"
-                      accept="video/*"
-                      onChange={(e) => handleVideoUpload(e, 'preview')}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                <input
-                  id="clip-trailer"
-                  type="text"
-                  required
-                  maxLength={500}
-                  value={form.trailerUrl}
-                  onChange={(e) => setForm((f) => ({ ...f, trailerUrl: e.target.value }))}
-                  placeholder="https://example.com/preview-15s.mp4"
-                  className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
-                />
-                {previewUpload && (
-                  <div className="space-y-1">
-                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full bg-[#2563EB] transition-all"
-                        style={{ width: `${previewUpload.pct}%` }}
-                      />
-                    </div>
-                    <p className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      Uploading preview: {previewUpload.label}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Full Movie File (Up to 1 GB) */}
-              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-200" htmlFor="clip-full">
-                    Full Movie File — 720p HD (Up to 1 GB or Link)
-                  </label>
-                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
-                    <Upload className="w-3 h-3" />
-                    Upload (≤ 1 GB)
-                    <input
-                      type="file"
-                      accept="video/*"
-                      onChange={(e) => handleVideoUpload(e, 'full')}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                <input
-                  id="clip-full"
-                  type="text"
-                  required
-                  maxLength={500}
-                  value={form.fullVideoUrl}
-                  onChange={(e) => setForm((f) => ({ ...f, fullVideoUrl: e.target.value }))}
-                  placeholder="https://example.com/full-movie-720p.mp4"
-                  className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
-                />
-                {movieUpload && (
-                  <div className="space-y-1">
-                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500 transition-all"
-                        style={{ width: `${movieUpload.pct}%` }}
-                      />
-                    </div>
-                    <p className="text-[11px] font-mono text-emerald-300 tabular-nums">
-                      Uploading full movie: {movieUpload.label}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-year">
-                    Year
-                  </label>
-                  <input
-                    id="clip-year"
-                    type="number"
-                    min={1900}
-                    max={2100}
-                    value={form.releaseYear}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, releaseYear: Number(e.target.value) }))
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-res">
-                    Quality
-                  </label>
-                  <input
-                    id="clip-res"
-                    type="text"
-                    maxLength={32}
-                    value={form.resolution}
-                    onChange={(e) => setForm((f) => ({ ...f, resolution: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1" htmlFor="clip-size">
-                    File Size
-                  </label>
-                  <input
-                    id="clip-size"
-                    type="text"
-                    maxLength={32}
-                    value={form.fileSize}
-                    onChange={(e) => setForm((f) => ({ ...f, fileSize: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2.5 text-xs text-slate-300 pt-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.featured}
-                  onChange={(e) => setForm((f) => ({ ...f, featured: e.target.checked }))}
-                  className="rounded border-white/20 bg-[#07080B] accent-[#2563EB]"
-                />
-                Feature this movie in the hero spotlight
-              </label>
-            </div>
-
             <button
-              type="submit"
-              disabled={savingMovie || Boolean(previewUpload) || Boolean(movieUpload)}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+              type="button"
+              onClick={handleOpenNewMovieModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {savingMovie ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Plus className="w-4 h-4" />
-              )}
-              {editingId ? 'Save Changes' : 'Publish Movie'}
+              <Plus className="w-4 h-4" />
+              Add New Movie
             </button>
-          </form>
+          </div>
 
-          {/* Existing Movies List */}
-          <div className="lg:col-span-6 space-y-4">
-            <h2 className="font-display text-lg font-semibold text-white">
-              Live Catalog ({stats.clips})
-            </h2>
-
-            {stats.clips === 0 ? (
-              <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-8 text-center space-y-4">
-                <p className="text-sm text-slate-400">
-                  Your Firestore catalog is empty. Add a movie using the form or publish the 5
-                  starter movies in one click.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void handleSeedStarterCatalog()}
-                  disabled={seeding}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer"
-                >
-                  {seeding && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Publish Starter Catalog (5 Movies)
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-white/[0.06] rounded-xl bg-[#0F1117] border border-white/[0.08] overflow-hidden">
-                {movies
-                  .filter((m) => !m.isPreviewOnly)
-                  .map((movie) => (
-                    <div
-                      key={movie.id}
-                      className="flex items-center gap-4 p-4 hover:bg-white/[0.02] transition-colors"
-                    >
+          {stats.clips === 0 ? (
+            <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-10 text-center space-y-4">
+              <p className="text-sm text-slate-400">
+                Your Firestore catalog is empty. Tap the &ldquo;+&rdquo; button to upload a movie or
+                publish the 5 starter movies (Hindi &amp; Kannada) in one click.
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleSeedStarterCatalog()}
+                disabled={seeding}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                {seeding && <Loader2 className="w-4 h-4 animate-spin" />}
+                Publish Starter Catalog (5 Movies)
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/[0.06] rounded-xl bg-[#0F1117] border border-white/[0.08] overflow-hidden">
+              {movies
+                .filter((m) => !m.isPreviewOnly)
+                .map((movie) => (
+                  <div
+                    key={movie.id}
+                    className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 hover:bg-white/[0.02] transition-colors"
+                  >
+                    <div className="flex items-center gap-4 flex-1 min-w-0">
                       <img
                         src={movie.thumbnailUrl}
                         alt={movie.title}
@@ -1502,38 +1240,58 @@ export function AdminPanel({
                           {movie.featured ? ' · Featured' : ''}
                         </h3>
                         <p className="text-xs text-slate-400 mt-0.5 tabular-nums truncate">
+                          {movie.language ? `${movie.language} · ` : ''}
                           {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'} · Sold:{' '}
                           {movie.soldCount ?? 0} · {formatCurrencyINR(movie.price)}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleEditClip(movie)}
-                          className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
-                          aria-label={`Edit ${movie.title}`}
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteClip(movie)}
-                          disabled={busyId === movie.id}
-                          className="p-2 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                          aria-label={`Delete ${movie.title}`}
-                        >
-                          {busyId === movie.id ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
                     </div>
-                  ))}
-              </div>
-            )}
-          </div>
+
+                    <div className="flex items-center gap-2 shrink-0 justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleEditClip(movie)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-xs font-medium text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Edit / Re-upload
+                      </button>
+
+                      {confirmDeleteId === movie.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteClip(movie)}
+                            disabled={busyId === movie.id}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {busyId === movie.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] text-xs text-slate-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(movie.id)}
+                          disabled={busyId === movie.id}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-xs font-medium text-rose-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1659,6 +1417,391 @@ export function AdminPanel({
             Save UPI Settings
           </button>
         </form>
+      )}
+
+      {/* Prominent Floating "+" Button to Add a New Movie */}
+      <button
+        type="button"
+        onClick={handleOpenNewMovieModal}
+        aria-label="Add new movie"
+        title="Add New Movie"
+        className="fixed bottom-6 right-5 sm:right-8 z-40 w-14 h-14 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-2xl shadow-blue-950/80 border border-blue-400/35 flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
+      >
+        <Plus className="w-7 h-7" />
+      </button>
+
+      {/* Add / Edit / Re-upload Movie Modal */}
+      {movieModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/84 backdrop-blur-sm overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingId ? 'Edit or re-upload movie' : 'Upload new movie'}
+        >
+          <form
+            onSubmit={handleSaveClip}
+            className="relative w-full max-w-2xl rounded-2xl bg-[#0F1117] border border-white/10 shadow-2xl shadow-black/80 overflow-hidden my-auto max-h-[92vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                  {editingId ? 'Edit / Re-upload Movie' : 'Upload New Movie'}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Tag as Hindi or Kannada, upload thumbnail, 15s preview, and full HD file (≤ 1 GB).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMovieModalOpen(false);
+                  setEditingId(null);
+                  setForm(EMPTY_FORM);
+                }}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                aria-label="Close movie form"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-title">
+                  Movie Title *
+                </label>
+                <input
+                  id="modal-clip-title"
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={form.title}
+                  onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                  placeholder="Monsoon Drift"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-synopsis">
+                  Description *
+                </label>
+                <textarea
+                  id="modal-clip-synopsis"
+                  rows={2}
+                  required
+                  maxLength={800}
+                  value={form.synopsis}
+                  onChange={(e) => setForm((f) => ({ ...f, synopsis: e.target.value }))}
+                  placeholder="Short description shown on the movie page..."
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-language">
+                    Language Category *
+                  </label>
+                  <select
+                    id="modal-clip-language"
+                    value={form.language}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        language: e.target.value === 'Kannada' ? 'Kannada' : 'Hindi',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value="Hindi">Hindi</option>
+                    <option value="Kannada">Kannada</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-genre">
+                    Genre
+                  </label>
+                  <input
+                    id="modal-clip-genre"
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={form.genre}
+                    onChange={(e) => setForm((f) => ({ ...f, genre: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-duration">
+                    Duration *
+                  </label>
+                  <input
+                    id="modal-clip-duration"
+                    type="text"
+                    required
+                    maxLength={24}
+                    value={form.duration}
+                    onChange={(e) => setForm((f) => ({ ...f, duration: e.target.value }))}
+                    placeholder="2h 15m"
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-price">
+                    Price (₹) *
+                  </label>
+                  <input
+                    id="modal-clip-price"
+                    type="number"
+                    min={1}
+                    max={100000}
+                    required
+                    value={form.price}
+                    onChange={(e) => setForm((f) => ({ ...f, price: Number(e.target.value) }))}
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-ratio">
+                    Aspect Ratio
+                  </label>
+                  <select
+                    id="modal-clip-ratio"
+                    value={form.aspectRatio}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        aspectRatio: e.target.value === '9:16' ? '9:16' : '16:9',
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value="16:9">16:9 Landscape</option>
+                    <option value="9:16">9:16 Vertical</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-year">
+                    Year
+                  </label>
+                  <input
+                    id="modal-clip-year"
+                    type="number"
+                    min={1900}
+                    max={2100}
+                    value={form.releaseYear}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, releaseYear: Number(e.target.value) }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white tabular-nums focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+              </div>
+
+              {/* Thumbnail Image Upload / URL */}
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-200" htmlFor="modal-clip-thumb">
+                    Thumbnail Image (Upload or URL) *
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
+                    {thumbBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Upload className="w-3 h-3" />
+                    )}
+                    Upload Thumbnail
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => void handleThumbnailUpload(e)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center gap-3">
+                  {form.thumbnailUrl && (
+                    <img
+                      src={form.thumbnailUrl}
+                      alt="Thumbnail preview"
+                      className="w-10 h-14 rounded object-cover border border-white/10 shrink-0"
+                    />
+                  )}
+                  <input
+                    id="modal-clip-thumb"
+                    type="text"
+                    required
+                    value={form.thumbnailUrl.startsWith('data:') ? '' : form.thumbnailUrl}
+                    onChange={(e) => setForm((f) => ({ ...f, thumbnailUrl: e.target.value }))}
+                    placeholder={
+                      form.thumbnailUrl.startsWith('data:')
+                        ? 'Uploaded image attached (ready)'
+                        : 'https://... or /src/assets/images/...'
+                    }
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+              </div>
+
+              {/* 15-Second Preview Clip Upload / Link */}
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-200" htmlFor="modal-clip-trailer">
+                    15-Second Preview Clip (Upload or Link) *
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    Upload Video
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={(e) => handleVideoUpload(e, 'preview')}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <input
+                  id="modal-clip-trailer"
+                  type="text"
+                  required
+                  maxLength={500}
+                  value={form.trailerUrl}
+                  onChange={(e) => setForm((f) => ({ ...f, trailerUrl: e.target.value }))}
+                  placeholder="https://example.com/preview-15s.mp4"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
+                />
+                {previewUpload && (
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#2563EB] transition-all"
+                        style={{ width: `${previewUpload.pct}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      Uploading preview: {previewUpload.label}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Full Movie File Upload (Up to 1 GB) / Direct Link */}
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-200" htmlFor="modal-clip-full">
+                    Full Movie File — 720p/1080p HD (Up to 1 GB or Link) *
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    Upload (≤ 1 GB)
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={(e) => handleVideoUpload(e, 'full')}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <input
+                  id="modal-clip-full"
+                  type="text"
+                  required
+                  maxLength={500}
+                  value={form.fullVideoUrl}
+                  onChange={(e) => setForm((f) => ({ ...f, fullVideoUrl: e.target.value }))}
+                  placeholder="https://example.com/full-movie-1080p.mp4"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 text-xs font-mono text-white focus:outline-none focus:border-[#2563EB]"
+                />
+                {movieUpload && (
+                  <div className="space-y-1">
+                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all"
+                        style={{ width: `${movieUpload.pct}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] font-mono text-emerald-300 tabular-nums">
+                      Uploading full movie: {movieUpload.label}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-res">
+                    Quality
+                  </label>
+                  <select
+                    id="modal-clip-res"
+                    value={form.resolution}
+                    onChange={(e) => setForm((f) => ({ ...f, resolution: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value="1080p Full HD">1080p Full HD</option>
+                    <option value="720p HD">720p HD</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1" htmlFor="modal-clip-size">
+                    File Size
+                  </label>
+                  <input
+                    id="modal-clip-size"
+                    type="text"
+                    maxLength={32}
+                    value={form.fileSize}
+                    onChange={(e) => setForm((f) => ({ ...f, fileSize: e.target.value }))}
+                    placeholder="850 MB"
+                    className="w-full px-3 py-2 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-300 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.featured}
+                  onChange={(e) => setForm((f) => ({ ...f, featured: e.target.checked }))}
+                  className="rounded border-white/20 bg-[#07080B] accent-[#2563EB]"
+                />
+                Feature this movie in the hero spotlight
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#0B0D12] shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setMovieModalOpen(false);
+                  setEditingId(null);
+                  setForm(EMPTY_FORM);
+                }}
+                className="px-4 py-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-sm font-medium text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingMovie || Boolean(previewUpload) || Boolean(movieUpload)}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {savingMovie ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                {editingId ? 'Save Changes' : 'Publish Movie'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

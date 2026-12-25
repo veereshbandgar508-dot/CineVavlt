@@ -82,7 +82,8 @@ export function MovieCard({
           </h3>
         </button>
         <p className="text-xs text-slate-400 mt-1 tabular-nums truncate">
-          {movie.genre} · {movie.aspectRatio || '16:9'} · {formatCurrencyINR(movie.price)}
+          {movie.language ? `${movie.language} · ` : ''}
+          {movie.genre} · {formatCurrencyINR(movie.price)}
         </p>
 
         <div className="mt-auto pt-4 flex flex-col gap-2">

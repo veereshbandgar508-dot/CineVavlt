@@ -151,7 +151,7 @@ export function WatchDownloadPage({
                 <VideoPlayer
                   src={stream.fullVideoUrl}
                   poster={movie.backdropUrl || movie.thumbnailUrl}
-                  title={`${movie.title} — 720p HD`}
+                  title={`${movie.title} — ${stream.resolution || '720p / 1080p HD'}`}
                   aspectRatio={ratio}
                 />
               </div>
@@ -234,6 +234,7 @@ export function WatchDownloadPage({
               {movie.title}
             </h1>
             <p className="text-sm text-slate-400 mt-2 tabular-nums">
+              {movie.language ? `${movie.language} · ` : ''}
               {movie.genre} · {movie.releaseYear} · {movie.duration} · Ratio: {ratio} · Sold:{' '}
               {movie.soldCount ?? 0}
             </p>
@@ -252,7 +253,9 @@ export function WatchDownloadPage({
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="text-emerald-300 font-medium">
-                    {isAdmin && !unlocked ? 'Admin Preview Access' : 'Unlocked · 720p HD Ready'}
+                    {isAdmin && !unlocked
+                      ? 'Admin Preview Access'
+                      : `Unlocked · ${stream?.resolution || '720p / 1080p HD'} Ready`}
                   </span>
                 </>
               ) : isPending ? (
@@ -285,7 +288,7 @@ export function WatchDownloadPage({
             </div>
             <div className="flex items-center justify-between">
               <span className="text-slate-400">Quality</span>
-              <span className="text-slate-100">{stream?.resolution || '720p HD'}</span>
+              <span className="text-slate-100">{stream?.resolution || '720p / 1080p HD'}</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-slate-400">File Size</span>

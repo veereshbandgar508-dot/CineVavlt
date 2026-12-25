@@ -84,7 +84,7 @@ export function MyLibraryPage({
           My Library
         </h1>
         <p className="text-sm text-slate-400 mt-1.5">
-          Only your purchased movies appear here for 720p HD streaming and one-click device
+          Only your purchased movies appear here for 720p / 1080p HD streaming and one-click device
           download.
         </p>
       </div>
@@ -130,7 +130,7 @@ export function MyLibraryPage({
                     className="w-full h-full object-cover"
                   />
                   <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-[11px] font-mono text-white">
-                    720p HD
+                    720p / 1080p HD
                   </span>
                 </div>
                 <div className="p-4 flex flex-col flex-1">
@@ -138,6 +138,7 @@ export function MyLibraryPage({
                     {movie.title}
                   </h3>
                   <p className="text-xs text-slate-400 mt-1 tabular-nums">
+                    {movie.language ? `${movie.language} · ` : ''}
                     {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'}
                   </p>
                   <div className="mt-4 flex flex-col gap-2">
@@ -147,7 +148,7 @@ export function MyLibraryPage({
                       className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      Stream 720p HD
+                      Stream HD (720p/1080p)
                     </button>
                     <button
                       type="button"

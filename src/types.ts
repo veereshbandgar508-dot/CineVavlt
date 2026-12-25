@@ -6,6 +6,8 @@ export const DEFAULT_UPI_ID = 'veereshbandgar@okaxis';
 export const DEFAULT_PAYEE_NAME = 'CineVault';
 export const PREVIEW_LIMIT_SECONDS = 15;
 export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
+export const TRUST_BANNER_TEXT =
+  'Watch 15-second preview, buy & watch full high-quality movie and download. 100% Real & Genuine — Not a Scam! Once purchased, your movie unlocks in just 2 seconds for instant watching and downloading.';
 
 // Constraints synchronized verbatim with firebase-blueprint.json
 export const SCHEMA_LIMITS = {
@@ -35,12 +37,14 @@ export const SCHEMA_LIMITS = {
 
 export type PaymentStatus = 'pending' | 'approved' | 'rejected';
 export type VideoAspectRatio = '16:9' | '9:16';
+export type MovieLanguage = 'Hindi' | 'Kannada';
 
 export interface Movie {
   id: string;
   title: string;
   synopsis: string;
   genre: string;
+  language?: MovieLanguage;
   duration: string;
   releaseYear: number;
   thumbnailUrl: string;
@@ -93,6 +97,7 @@ export interface PaymentRequest {
   payerUpiId?: string;
   upiId: string;
   status: PaymentStatus;
+  autoUnlocked?: boolean;
   rejectionReason?: string;
   reviewedBy?: string;
   reviewedAt?: Timestamp | null;
@@ -120,6 +125,7 @@ export interface MovieFormInput {
   title: string;
   synopsis: string;
   genre: string;
+  language: MovieLanguage;
   duration: string;
   releaseYear: number;
   thumbnailUrl: string;

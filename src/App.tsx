@@ -24,6 +24,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PWAInstallButton, ShareAppButton } from './components/PWAInstallButton';
 import { TrailerModal } from './components/TrailerModal';
+import { TrustBanner } from './components/TrustBanner';
 import { WatchDownloadPage } from './components/WatchDownloadPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { PREVIEW_MOVIES, STARTER_CATALOG } from './data/starterCatalog';
@@ -68,7 +69,7 @@ function CineVaultApp() {
   const { user, authReady, isAdmin } = useAuth();
   const [activeView, setActiveView] = useState<AppView>('home');
   const [selectedMovieId, setSelectedMovieId] = useState<string | null>(null);
-  const [genreFilter, setGenreFilter] = useState<string>('All');
+  const [languageFilter, setLanguageFilter] = useState<'All' | 'Hindi' | 'Kannada'>('All');
 
   // Firestore synced state
   const [liveMovies, setLiveMovies] = useState<Movie[]>([]);
@@ -97,6 +98,7 @@ function CineVaultApp() {
   // Refs to detect ONLY newly added items after initial snapshot load
   const seenUnlockIdsRef = useRef<Set<string> | null>(null);
   const seenAdminReqIdsRef = useRef<Set<string> | null>(null);
+  const recentAutoUnlockIdRef = useRef<string | null>(null);
   const catalogRef = useRef<Movie[]>([]);
 
   function showToast(text: string, actionMovieId?: string) {
@@ -247,10 +249,10 @@ function CineVaultApp() {
 
         if (seenUnlockIdsRef.current !== null) {
           for (const id of ids) {
-            if (!seenUnlockIdsRef.current.has(id)) {
+            if (!seenUnlockIdsRef.current.has(id) && recentAutoUnlockIdRef.current !== id) {
               const unlockedMovie = catalogRef.current.find((m) => m.id === id);
               const title = unlockedMovie?.title || 'Your movie';
-              const body = `Your movie is ready to watch! Tap to stream "${title}" in 720p HD.`;
+              const body = `Your movie is ready to watch! Tap to stream "${title}" in HD.`;
               showToast(body, id);
               triggerDeviceVibration([200, 100, 200]);
               showBrowserNotification('Your movie is ready to watch!', body, () => {
@@ -343,16 +345,10 @@ function CineVaultApp() {
 
   const usingPreviewCatalog = moviesLoaded && liveMovies.length === 0;
 
-  const genres = useMemo(() => {
-    const set = new Set<string>(['All']);
-    catalogMovies.forEach((m) => set.add(m.genre));
-    return Array.from(set);
-  }, [catalogMovies]);
-
   const filteredMovies = useMemo(() => {
-    if (genreFilter === 'All') return catalogMovies;
-    return catalogMovies.filter((m) => m.genre === genreFilter);
-  }, [catalogMovies, genreFilter]);
+    if (languageFilter === 'All') return catalogMovies;
+    return catalogMovies.filter((m) => (m.language || 'Hindi') === languageFilter);
+  }, [catalogMovies, languageFilter]);
 
   const heroMovie = useMemo(
     () => catalogMovies.find((m) => m.featured) || catalogMovies[0],
@@ -413,6 +409,7 @@ function CineVaultApp() {
           title: item.movie.title,
           synopsis: item.movie.synopsis,
           genre: item.movie.genre,
+          language: item.movie.language || 'Hindi',
           duration: item.movie.duration,
           releaseYear: item.movie.releaseYear,
           thumbnailUrl: item.movie.thumbnailUrl,
@@ -513,8 +510,9 @@ function CineVaultApp() {
                   <div className="relative z-10 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-16">
                     <div className="max-w-xl">
                       <p className="text-xs sm:text-sm font-medium text-blue-300 tabular-nums">
-                        Featured · {heroMovie.genre} · {heroMovie.duration} · Sold:{' '}
-                        {heroMovie.soldCount ?? 0}
+                        Featured
+                        {heroMovie.language ? ` · ${heroMovie.language}` : ''} · {heroMovie.genre} ·{' '}
+                        {heroMovie.duration} · Sold: {heroMovie.soldCount ?? 0}
                       </p>
                       <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold text-white tracking-tight mt-3 leading-[1.05]">
                         {heroMovie.title}
@@ -571,6 +569,9 @@ function CineVaultApp() {
             {/* Real-time Public & Admin Stats Bar */}
             <LiveStatsBar stats={publicStats} activeOnline={activeOnline} />
 
+            {/* Prominent Home Screen Trust Banner */}
+            <TrustBanner />
+
             {/* Admin one-click starter publish banner if catalog is empty */}
             {usingPreviewCatalog && isAdmin && (
               <section className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 pt-6">
@@ -609,23 +610,30 @@ function CineVaultApp() {
                     Latest Movies
                   </h2>
                   <p className="text-sm text-slate-400 mt-1">
-                    Watch the 15-second preview and unlock 720p HD streaming & device download.
+                    Watch the 15-second preview and unlock 720p / 1080p HD streaming & device
+                    download.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {genres.map((genre) => (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {(
+                    [
+                      { id: 'All', label: 'All' },
+                      { id: 'Hindi', label: 'Hindi Movies' },
+                      { id: 'Kannada', label: 'Kannada Movies' },
+                    ] as const
+                  ).map((tab) => (
                     <button
-                      key={genre}
+                      key={tab.id}
                       type="button"
-                      onClick={() => setGenreFilter(genre)}
-                      className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        genreFilter === genre
+                      onClick={() => setLanguageFilter(tab.id)}
+                      className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        languageFilter === tab.id
                           ? 'bg-[#2563EB] text-white'
-                          : 'bg-[#0F1117] border border-white/[0.08] text-slate-400 hover:text-white'
+                          : 'bg-[#0F1117] border border-white/[0.08] text-slate-300 hover:text-white'
                       }`}
                     >
-                      {genre}
+                      {tab.label}
                     </button>
                   ))}
                 </div>
@@ -639,6 +647,10 @@ function CineVaultApp() {
                       className="aspect-[3/4] rounded-xl bg-[#0F1117] border border-white/[0.06] animate-pulse"
                     />
                   ))}
+                </div>
+              ) : filteredMovies.length === 0 ? (
+                <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-10 text-center text-sm text-slate-400">
+                  No {languageFilter === 'All' ? '' : `${languageFilter} `}movies added yet.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5">
@@ -738,12 +750,25 @@ function CineVaultApp() {
       <PaymentModal
         movie={checkoutMovie}
         paymentSettings={paymentSettings}
+        alreadyUnlocked={checkoutMovie ? unlockedIds.has(checkoutMovie.id) : false}
         onClose={() => setCheckoutMovie(null)}
-        onSubmitted={(submittedMovie) => {
+        onSubmitted={(submittedMovie, autoUnlocked) => {
+          recentAutoUnlockIdRef.current = submittedMovie.id;
+          setTimeout(() => {
+            if (recentAutoUnlockIdRef.current === submittedMovie.id) {
+              recentAutoUnlockIdRef.current = null;
+            }
+          }, 5000);
           setCheckoutMovie(null);
           setSelectedMovieId(submittedMovie.id);
           setActiveView('watch');
-          showToast('Payment request submitted! Waiting for admin approval.');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          showToast(
+            autoUnlocked
+              ? `"${submittedMovie.title}" unlocked! Ready to watch in HD & download.`
+              : 'Payment request submitted! Waiting for admin approval.',
+            autoUnlocked ? submittedMovie.id : undefined,
+          );
         }}
       />
     </div>

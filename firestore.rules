@@ -94,7 +94,7 @@ service cloud.firestore {
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'title', 'synopsis', 'genre', 'duration', 'releaseYear',
+          'title', 'synopsis', 'genre', 'language', 'duration', 'releaseYear',
           'thumbnailUrl', 'backdropUrl', 'trailerUrl', 'price',
           'aspectRatio', 'soldCount', 'featured',
           'createdBy', 'createdAt', 'updatedAt'
@@ -102,6 +102,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.synopsis is string && data.synopsis.size() >= 1 && data.synopsis.size() <= 800
         && data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 40
+        && (!('language' in data) || data.language in ['Hindi', 'Kannada'])
         && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 24
         && data.releaseYear is number && data.releaseYear >= 1900 && data.releaseYear <= 2100
         && isValidThumbnailUrl(data.thumbnailUrl)
@@ -159,7 +160,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'userEmail', 'userName', 'movieId', 'movieTitle',
           'amount', 'utrNumber', 'payerUpiId', 'upiId', 'status',
-          'rejectionReason', 'reviewedBy', 'reviewedAt',
+          'autoUnlocked', 'rejectionReason', 'reviewedBy', 'reviewedAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
@@ -175,6 +176,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'payerUpiId', 100)
         && data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 100
         && data.status in ['pending', 'approved', 'rejected']
+        && (!('autoUnlocked' in data) || data.autoUnlocked is bool)
         && isValidOptionalString(data, 'rejectionReason', 300)
         && (!('reviewedBy' in data) || isValidId(data.reviewedBy))
         && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
@@ -244,7 +246,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'synopsis', 'genre', 'duration', 'releaseYear',
+          'title', 'synopsis', 'genre', 'language', 'duration', 'releaseYear',
           'thumbnailUrl', 'backdropUrl', 'trailerUrl', 'price',
           'aspectRatio', 'soldCount', 'featured', 'updatedAt'
         ]);
@@ -303,13 +305,26 @@ service cloud.firestore {
       match /unlockedMovies/{movieId} {
         allow get: if isValidId(userId) && isValidId(movieId) && (isOwner(userId) || isAdmin());
         allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
-        allow create: if isAdmin()
-          && isValidId(userId)
+        allow create: if isValidId(userId)
           && isValidId(movieId)
           && isValidUnlockedMovie(incoming(), movieId)
-          && incoming().grantedBy == request.auth.uid
           && incoming().unlockedAt == request.time
-          && exists(/databases/$(database)/documents/movies/$(movieId));
+          && exists(/databases/$(database)/documents/movies/$(movieId))
+          && (
+            (isAdmin() && incoming().grantedBy == request.auth.uid)
+            || (
+              isVerifiedUser()
+              && isOwner(userId)
+              && incoming().grantedBy == 'auto'
+              && !exists(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId))
+              && existsAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId))
+              && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId)).data.userId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId)).data.movieId == movieId
+              && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId)).data.status == 'pending'
+              && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId)).data.autoUnlocked == true
+              && getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId)).data.amount == get(/databases/$(database)/documents/movies/$(movieId)).data.price
+            )
+          );
         allow update: if false;
         allow delete: if isAdmin() && isValidId(userId) && isValidId(movieId);
       }

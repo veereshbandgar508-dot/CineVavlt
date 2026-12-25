@@ -44,13 +44,31 @@ export function Navbar({
     <header className="sticky top-0 z-40 bg-[#07080B]/92 backdrop-blur-md border-b border-white/[0.08]">
       {/* Top Row: Clean 3-zone header */}
       <div className="max-w-[1360px] mx-auto h-16 px-4 sm:px-6 lg:px-10 flex items-center justify-between gap-4 sm:gap-8">
-        {/* Zone 1: Brand wordmark */}
+        {/* Zone 1: Brand wordmark + Made in India badge */}
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
+          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
         >
-          CineVault
+          <span className="font-display text-xl font-bold tracking-tight text-white">
+            CineVault
+          </span>
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[10px] sm:text-[11px] font-medium text-slate-200 leading-none">
+            <svg
+              width="16"
+              height="11"
+              viewBox="0 0 18 12"
+              aria-hidden="true"
+              className="rounded-[1.5px] shrink-0"
+            >
+              <rect width="18" height="4" y="0" fill="#FF9933" />
+              <rect width="18" height="4" y="4" fill="#FFFFFF" />
+              <rect width="18" height="4" y="8" fill="#138808" />
+              <circle cx="9" cy="6" r="1.45" fill="none" stroke="#000080" strokeWidth="0.4" />
+              <circle cx="9" cy="6" r="0.3" fill="#000080" />
+            </svg>
+            <span className="hidden sm:inline">Made in India</span>
+          </span>
         </button>
 
         {/* Zone 2: Navigation links */}

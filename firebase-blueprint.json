@@ -59,6 +59,11 @@
           "enum": ["16:9", "9:16"],
           "description": "Video display aspect ratio (landscape or vertical)."
         },
+        "language": {
+          "type": "string",
+          "enum": ["Hindi", "Kannada"],
+          "description": "Language category of the movie."
+        },
         "soldCount": {
           "type": "number",
           "description": "Total number of approved sales for this movie."
@@ -303,6 +308,10 @@
           "type": "string",
           "enum": ["pending", "approved", "rejected"],
           "description": "Verification status managed by admin."
+        },
+        "autoUnlocked": {
+          "type": "boolean",
+          "description": "Whether the movie was unlocked immediately after 2-second client verification pending admin audit."
         },
         "rejectionReason": {
           "type": "string",
