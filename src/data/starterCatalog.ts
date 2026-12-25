@@ -1,0 +1,126 @@
+import { DEFAULT_PRICE_INR, Movie, MovieStream } from '../types';
+
+export interface StarterMovieBundle {
+  movie: Omit<Movie, 'createdBy' | 'createdAt' | 'updatedAt' | 'isPreviewOnly'>;
+  stream: Omit<MovieStream, 'updatedAt'>;
+}
+
+export const STARTER_CATALOG: StarterMovieBundle[] = [
+  {
+    movie: {
+      id: 'monsoon-drift',
+      title: 'Monsoon Drift',
+      synopsis:
+        'An underground courier navigates a flooded coastal expressway through midnight storm warnings to deliver a reel that could rewrite a decades-old trial.',
+      genre: 'Thriller',
+      duration: '14:20',
+      releaseYear: 2026,
+      thumbnailUrl: '/src/assets/images/poster_monsoon_drift_1798210578891.jpg',
+      backdropUrl: '/src/assets/images/hero_monsoon_drift_1798210576395.jpg',
+      trailerUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+      price: DEFAULT_PRICE_INR,
+      featured: true,
+    },
+    stream: {
+      movieId: 'monsoon-drift',
+      fullVideoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+      downloadUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+      resolution: '1080p Full HD',
+      fileSize: '640 MB',
+    },
+  },
+  {
+    movie: {
+      id: 'deccan-horizon',
+      title: 'Deccan Horizon',
+      synopsis:
+        'Across mist-locked basalt ridges, a cartographer uncovers an abandoned citadel guarding acoustic watchtowers engineered to outlast empires.',
+      genre: 'Historical',
+      duration: '18:05',
+      releaseYear: 2026,
+      thumbnailUrl: '/src/assets/images/poster_deccan_horizon_1798210579387.jpg',
+      trailerUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+      price: DEFAULT_PRICE_INR,
+      featured: false,
+    },
+    stream: {
+      movieId: 'deccan-horizon',
+      fullVideoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+      downloadUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+      resolution: '1080p Full HD',
+      fileSize: '820 MB',
+    },
+  },
+  {
+    movie: {
+      id: 'midnight-frequency',
+      title: 'Midnight Frequency',
+      synopsis:
+        'Alone inside a high-altitude radio observatory, a night engineer logs a repeating telemetry burst arriving twenty minutes ahead of every orbital pass.',
+      genre: 'Sci-Fi',
+      duration: '12:48',
+      releaseYear: 2026,
+      thumbnailUrl: '/src/assets/images/poster_midnight_frequency_1798210578605.jpg',
+      trailerUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4',
+      price: DEFAULT_PRICE_INR,
+      featured: false,
+    },
+    stream: {
+      movieId: 'midnight-frequency',
+      fullVideoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+      downloadUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+      resolution: '1080p Full HD',
+      fileSize: '540 MB',
+    },
+  },
+  {
+    movie: {
+      id: 'the-last-raaga',
+      title: 'The Last Raaga',
+      synopsis:
+        'Before a century-old heritage auditorium closes its doors for good, a maestro returns to record an improvised night recital in one unbroken take.',
+      genre: 'Drama',
+      duration: '16:12',
+      releaseYear: 2025,
+      thumbnailUrl: '/src/assets/images/poster_the_last_raaga_1798210578542.jpg',
+      trailerUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4',
+      price: DEFAULT_PRICE_INR,
+      featured: false,
+    },
+    stream: {
+      movieId: 'the-last-raaga',
+      fullVideoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+      downloadUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+      resolution: '1080p Full HD',
+      fileSize: '490 MB',
+    },
+  },
+  {
+    movie: {
+      id: 'crimson-freight',
+      title: 'Crimson Freight',
+      synopsis:
+        'Two rival inspectors board the final mountain express through dense alpine fog when a sealed diplomat carriage goes missing between tunnels.',
+      genre: 'Action',
+      duration: '15:36',
+      releaseYear: 2026,
+      thumbnailUrl: '/src/assets/images/poster_crimson_freight_1798210578138.jpg',
+      trailerUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
+      price: DEFAULT_PRICE_INR,
+      featured: false,
+    },
+    stream: {
+      movieId: 'crimson-freight',
+      fullVideoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackSeeTheWorld.mp4',
+      downloadUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackSeeTheWorld.mp4',
+      resolution: '1080p Full HD',
+      fileSize: '580 MB',
+    },
+  },
+];
+
+export const PREVIEW_MOVIES: Movie[] = STARTER_CATALOG.map((item) => ({
+  ...item.movie,
+  createdBy: 'starter',
+  isPreviewOnly: true,
+}));

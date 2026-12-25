@@ -1,0 +1,387 @@
+{
+  "entities": {
+    "Movie": {
+      "title": "Movie",
+      "description": "Public movie clip metadata displayed on the streaming catalog and trailer player.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display title of the movie clip."
+        },
+        "synopsis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800,
+          "description": "Short synopsis of the clip."
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Primary genre category."
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Formatted runtime string (e.g., 02:48 or 18 min)."
+        },
+        "releaseYear": {
+          "type": "number",
+          "description": "Release year between 1900 and 2100."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Vertical poster thumbnail URL."
+        },
+        "backdropUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional widescreen backdrop URL."
+        },
+        "trailerUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Public trailer preview video URL."
+        },
+        "price": {
+          "type": "number",
+          "description": "Unlock price in INR (default 399)."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the clip is highlighted in the hero banner."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID that created the catalog entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification."
+        }
+      },
+      "required": [
+        "title",
+        "synopsis",
+        "genre",
+        "duration",
+        "releaseYear",
+        "thumbnailUrl",
+        "trailerUrl",
+        "price",
+        "featured",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MovieStream": {
+      "title": "MovieStream",
+      "description": "Protected Full HD streaming and download URLs accessible only after payment approval or by admin.",
+      "type": "object",
+      "properties": {
+        "movieId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Matching movie document ID."
+        },
+        "fullVideoUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Full HD video stream URL."
+        },
+        "downloadUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Direct HD download file URL."
+        },
+        "resolution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Video quality label (e.g., 1080p Full HD)."
+        },
+        "fileSize": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Download size label (e.g., 640 MB)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "movieId",
+        "fullVideoUrl",
+        "downloadUrl",
+        "resolution",
+        "fileSize",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII isolated strictly to owner and admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "User email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last profile update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UnlockedMovie": {
+      "title": "UnlockedMovie",
+      "description": "Entitlement document created atomically by admin when approving a payment request.",
+      "type": "object",
+      "properties": {
+        "movieId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unlocked movie document ID."
+        },
+        "paymentRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Approved payment request document ID."
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID that approved the grant."
+        },
+        "unlockedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of unlock."
+        }
+      },
+      "required": [
+        "movieId",
+        "paymentRequestId",
+        "grantedBy",
+        "unlockedAt"
+      ]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "UPI manual payment verification request submitted by a user with a 12-digit UTR number.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Requesting user UID."
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Requesting user email."
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Requesting user display name."
+        },
+        "movieId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target movie clip ID."
+        },
+        "movieTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Snapshot title of the movie clip."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Exact INR price verified against the movie document."
+        },
+        "utrNumber": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^[0-9]{12}$",
+          "description": "12-digit UPI UTR / Transaction reference number."
+        },
+        "upiId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100,
+          "description": "Destination UPI ID shown during checkout."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Verification status managed by admin."
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional reason when rejected by admin."
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID that reviewed the payment."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when reviewed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest status change."
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "userName",
+        "movieId",
+        "movieTitle",
+        "amount",
+        "utrNumber",
+        "upiId",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Storefront UPI payment details configurable by admin.",
+      "type": "object",
+      "properties": {
+        "upiId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9]{2,32}$",
+          "description": "Merchant UPI ID."
+        },
+        "payeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Merchant payee name shown in UPI apps."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["upiId", "payeeName", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/movies/{movieId}": {
+      "schema": { "$ref": "#/entities/Movie" },
+      "description": "Public movie catalog metadata and trailer links."
+    },
+    "/movieStreams/{movieId}": {
+      "schema": { "$ref": "#/entities/MovieStream" },
+      "description": "Protected Full HD video stream and download links."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents (PII isolated)."
+    },
+    "/users/{userId}/unlockedMovies/{movieId}": {
+      "schema": { "$ref": "#/entities/UnlockedMovie" },
+      "description": "Per-user movie unlock entitlements granted by admin."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "User-submitted UPI UTR payment verification requests."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Public storefront payment settings managed by admin."
+    }
+  }
+}

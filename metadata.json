@@ -1,0 +1,6 @@
+{
+  "name": "CineVault",
+  "description": "Dark-themed OTT movie clips streaming and HD download platform with free trailer previews, UPI payment verification, and an admin management console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
