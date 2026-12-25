@@ -11,7 +11,7 @@ interface NavbarProps {
 }
 
 export function Navbar({ activeView, onNavigate, onOpenAuth, pendingAdminCount }: NavbarProps) {
-  const { user, isAdmin, signOut } = useAuth();
+  const { user, isAdminEmail, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -74,13 +74,13 @@ export function Navbar({ activeView, onNavigate, onOpenAuth, pendingAdminCount }
             )}
           </button>
 
-          {isAdmin && (
+          {isAdminEmail && (
             <button
               type="button"
               onClick={() => onNavigate('admin')}
               className={navLinkClass(activeView === 'admin')}
             >
-              Admin{pendingAdminCount > 0 ? ` (${pendingAdminCount})` : ''}
+              Admin Panel{pendingAdminCount > 0 ? ` (${pendingAdminCount})` : ''}
               {activeView === 'admin' && (
                 <span className="absolute left-0 right-0 -bottom-[21px] h-[2px] bg-[#2563EB]" />
               )}

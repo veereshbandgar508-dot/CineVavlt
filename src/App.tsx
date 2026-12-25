@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   query,
@@ -17,7 +16,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { MovieCard } from './components/MovieCard';
 import { MyLibraryPage } from './components/MyLibraryPage';
 import { Navbar } from './components/Navbar';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { TrailerModal } from './components/TrailerModal';
 import { WatchDownloadPage } from './components/WatchDownloadPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -102,27 +103,24 @@ function CineVaultApp() {
     return unsubscribe;
   }, []);
 
-  // Load storefront UPI payment settings once on mount
+  // Subscribe to storefront UPI payment settings in real time (reflects uploaded QR & UPI ID immediately)
   useEffect(() => {
-    let active = true;
-    async function loadSettings() {
-      try {
-        const snap = await getDoc(doc(db, 'settings', 'payment'));
-        if (active && snap.exists()) {
+    const unsubscribe = onSnapshot(
+      doc(db, 'settings', 'payment'),
+      (snap) => {
+        if (snap.exists()) {
           const data = snap.data() as PaymentSettings;
           if (data.upiId && data.payeeName) {
             setPaymentSettings(data);
           }
         }
-      } catch {
-        // default fallback already populated
-      }
-    }
-    void loadSettings();
-    return () => {
-      active = false;
-    };
-  }, [activeView]);
+      },
+      () => {
+        // retain defaults if not yet configured
+      },
+    );
+    return unsubscribe;
+  }, []);
 
   // Subscribe to signed-in user's unlocked movies
   const uid = user?.uid;
@@ -390,6 +388,8 @@ function CineVaultApp() {
                             Buy Full Access · {formatCurrencyINR(heroMovie.price)}
                           </button>
                         )}
+
+                        <PWAInstallButton variant="subtle" />
                       </div>
                     </div>
                   </div>
@@ -520,6 +520,7 @@ function CineVaultApp() {
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <p>© {new Date().getFullYear()} CineVault. All rights reserved.</p>
           <div className="flex items-center gap-6">
+            <PWAInstallButton variant="subtle" />
             <button
               type="button"
               onClick={() => setActiveView('home')}
@@ -540,6 +541,8 @@ function CineVaultApp() {
           </div>
         </div>
       </footer>
+
+      <OfflineIndicator />
 
       <AuthModal
         open={authModalOpen}

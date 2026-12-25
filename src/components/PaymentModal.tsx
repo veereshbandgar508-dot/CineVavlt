@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { Check, Copy, Loader2, MailCheck, RefreshCw, ShieldCheck, X } from 'lucide-react';
@@ -22,6 +22,11 @@ export function PaymentModal({ movie, paymentSettings, onClose, onSubmitted }: P
   const [error, setError] = useState('');
   const [verifyMsg, setVerifyMsg] = useState('');
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [qrImgFailed, setQrImgFailed] = useState(false);
+
+  useEffect(() => {
+    setQrImgFailed(false);
+  }, [paymentSettings.qrCodeUrl]);
 
   const upiLink = useMemo(() => {
     if (!movie) return '';
@@ -148,16 +153,26 @@ export function PaymentModal({ movie, paymentSettings, onClose, onSubmitted }: P
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-6">
-          {/* Left: Scannable UPI QR Code + Copyable UPI ID */}
+          {/* Left: Uploaded or Auto-generated UPI QR Code + Copyable UPI ID */}
           <div className="flex flex-col items-center justify-center rounded-xl bg-[#07080B] border border-white/[0.08] p-5 text-center">
             <div className="p-3.5 rounded-xl bg-white shadow-lg">
-              <QRCodeSVG
-                value={upiLink}
-                size={168}
-                level="M"
-                bgColor="#FFFFFF"
-                fgColor="#07080B"
-              />
+              {paymentSettings.qrCodeUrl && !qrImgFailed ? (
+                <img
+                  src={paymentSettings.qrCodeUrl}
+                  alt="Merchant UPI QR Code"
+                  referrerPolicy="no-referrer"
+                  onError={() => setQrImgFailed(true)}
+                  className="w-[168px] h-[168px] object-contain"
+                />
+              ) : (
+                <QRCodeSVG
+                  value={upiLink}
+                  size={168}
+                  level="M"
+                  bgColor="#FFFFFF"
+                  fgColor="#07080B"
+                />
+              )}
             </div>
             <p className="text-xs text-slate-400 mt-4">
               Scan with Google Pay, PhonePe, Paytm, or any UPI app

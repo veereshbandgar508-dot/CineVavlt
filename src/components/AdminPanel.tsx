@@ -14,9 +14,12 @@ import {
   Clock,
   Film,
   Loader2,
+  MailCheck,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -26,6 +29,7 @@ import {
   formatCurrencyINR,
   formatTimestamp,
   isValidMediaUrl,
+  isValidQrCodeUrl,
   isValidUpiId,
   slugifyMovieId,
 } from '../lib/validation';
@@ -37,6 +41,7 @@ import {
   PaymentRequest,
   PaymentSettings,
   PaymentStatus,
+  SCHEMA_LIMITS,
 } from '../types';
 
 interface AdminPanelProps {
@@ -64,13 +69,14 @@ const EMPTY_FORM: MovieFormInput = {
 };
 
 export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelProps) {
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, isAdminEmail, resendVerificationEmail, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState<'requests' | 'clips' | 'settings'>('requests');
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentStatus>('pending');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
 
   // Movie form state
   const [form, setForm] = useState<MovieFormInput>(EMPTY_FORM);
@@ -81,12 +87,15 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
   // Settings form state
   const [upiId, setUpiId] = useState(paymentSettings.upiId);
   const [payeeName, setPayeeName] = useState(paymentSettings.payeeName);
+  const [qrCodeUrl, setQrCodeUrl] = useState(paymentSettings.qrCodeUrl || '');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [processingQr, setProcessingQr] = useState(false);
 
   useEffect(() => {
     setUpiId(paymentSettings.upiId);
     setPayeeName(paymentSettings.payeeName);
-  }, [paymentSettings.upiId, paymentSettings.payeeName]);
+    setQrCodeUrl(paymentSettings.qrCodeUrl || '');
+  }, [paymentSettings.upiId, paymentSettings.payeeName, paymentSettings.qrCodeUrl]);
   const stats = useMemo(() => {
     const pending = allRequests.filter((r) => r.status === 'pending').length;
     const approvedRevenue = allRequests
@@ -104,15 +113,65 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     return allRequests.filter((r) => r.status === statusFilter);
   }, [allRequests, statusFilter]);
 
-  if (!isAdmin || !user) {
+  if (!isAdminEmail || !user) {
     return (
       <div className="max-w-lg mx-auto px-6 py-24 text-center">
         <AlertCircle className="w-8 h-8 text-rose-400 mx-auto mb-3" />
         <h1 className="font-display text-2xl font-bold text-white">Restricted Admin Area</h1>
         <p className="text-sm text-slate-400 mt-2">
-          Sign in with the authorized verified admin Google account to manage clips and payment
-          approvals.
+          Sign in with the permanent admin account (veereshbandgar508@gmail.com) to manage clips,
+          UPI QR settings, and payment approvals.
         </p>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-lg mx-auto px-6 py-24 text-center">
+        <MailCheck className="w-8 h-8 text-amber-300 mx-auto mb-3" />
+        <h1 className="font-display text-2xl font-bold text-white">Verify Admin Email</h1>
+        <p className="text-sm text-slate-400 mt-2">
+          You are signed in as {user.email}. Verify your email address (or sign in with Google) to
+          unlock admin actions.
+        </p>
+        <div className="mt-6 flex items-center justify-center gap-3">
+          <button
+            type="button"
+            disabled={verifyBusy}
+            onClick={async () => {
+              setVerifyBusy(true);
+              try {
+                await resendVerificationEmail();
+                setFeedback({ type: 'ok', text: 'Verification link sent to your inbox.' });
+              } catch {
+                setFeedback({ type: 'err', text: 'Please wait a moment before resending.' });
+              } finally {
+                setVerifyBusy(false);
+              }
+            }}
+            className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium transition-colors cursor-pointer"
+          >
+            Resend Email
+          </button>
+          <button
+            type="button"
+            disabled={verifyBusy}
+            onClick={async () => {
+              setVerifyBusy(true);
+              try {
+                await refreshUser();
+              } finally {
+                setVerifyBusy(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white text-sm font-medium transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${verifyBusy ? 'animate-spin' : ''}`} />
+            Refresh Status
+          </button>
+        </div>
+        {feedback && <p className="mt-4 text-xs text-slate-300">{feedback.text}</p>}
       </div>
     );
   }
@@ -380,6 +439,71 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
     }
   }
 
+  function handleQrFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setFeedback({ type: 'err', text: 'Please select a PNG, JPG, or WebP QR code image.' });
+      return;
+    }
+    setProcessingQr(true);
+    setFeedback(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 560;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setProcessingQr(false);
+          setFeedback({ type: 'err', text: 'Could not process image in browser.' });
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let dataUrl = canvas.toDataURL('image/webp', 0.88);
+        if (dataUrl.length > SCHEMA_LIMITS.qrCodeUrl.max) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        }
+        if (dataUrl.length > SCHEMA_LIMITS.qrCodeUrl.max) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+        }
+        if (!isValidQrCodeUrl(dataUrl)) {
+          setFeedback({
+            type: 'err',
+            text: 'Image is too large after compression. Try a smaller cropped QR screenshot.',
+          });
+        } else {
+          setQrCodeUrl(dataUrl);
+          setFeedback({
+            type: 'ok',
+            text: 'QR code image ready. Click "Save UPI Settings" to publish it.',
+          });
+        }
+        setProcessingQr(false);
+      };
+      img.onerror = () => {
+        setProcessingQr(false);
+        setFeedback({ type: 'err', text: 'Could not read that image file.' });
+      };
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => {
+      setProcessingQr(false);
+      setFeedback({ type: 'err', text: 'Failed to read selected file.' });
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
@@ -391,14 +515,29 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
       setFeedback({ type: 'err', text: 'Payee name is required.' });
       return;
     }
+    const cleanQr = qrCodeUrl.trim();
+    if (cleanQr && !isValidQrCodeUrl(cleanQr)) {
+      setFeedback({
+        type: 'err',
+        text: 'QR code must be a valid HTTPS image URL or uploaded PNG/JPG/WebP image under 300 KB.',
+      });
+      return;
+    }
     setSavingSettings(true);
     try {
-      await setDoc(doc(db, 'settings', 'payment'), {
+      const payload: Record<string, unknown> = {
         upiId: upiId.trim(),
         payeeName: payeeName.trim().slice(0, 80),
         updatedAt: serverTimestamp(),
+      };
+      if (cleanQr) {
+        payload.qrCodeUrl = cleanQr;
+      }
+      await setDoc(doc(db, 'settings', 'payment'), payload);
+      setFeedback({
+        type: 'ok',
+        text: 'UPI ID and QR code settings updated across the checkout modal.',
       });
-      setFeedback({ type: 'ok', text: 'UPI checkout settings updated across the storefront.' });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'settings/payment');
     } finally {
@@ -971,50 +1110,121 @@ export function AdminPanel({ movies, paymentSettings, allRequests }: AdminPanelP
         </div>
       )}
 
-      {/* Tab 3: UPI Settings */}
+      {/* Tab 3: UPI Settings & QR Upload */}
       {activeTab === 'settings' && (
         <form
           onSubmit={handleSaveSettings}
-          className="max-w-lg rounded-xl bg-[#0F1117] border border-white/[0.08] p-6 space-y-5"
+          className="max-w-2xl rounded-xl bg-[#0F1117] border border-white/[0.08] p-6 space-y-6"
         >
           <div>
-            <h2 className="font-display text-lg font-semibold text-white">UPI Payment Settings</h2>
+            <h2 className="font-display text-lg font-semibold text-white">
+              UPI Payment & QR Code Settings
+            </h2>
             <p className="text-xs text-slate-400 mt-1">
-              These details generate the scannable QR code and copyable UPI ID shown in checkout.
+              Upload your own UPI QR code image and set your UPI ID. If no image is uploaded,
+              CineVault automatically generates a scannable QR code from your UPI ID.
             </p>
           </div>
-          <div>
-            <label className="block text-xs text-slate-300 mb-1.5" htmlFor="setting-upi">
-              Merchant UPI ID
-            </label>
-            <input
-              id="setting-upi"
-              type="text"
-              required
-              value={upiId}
-              onChange={(e) => setUpiId(e.target.value)}
-              placeholder="veereshbandgar@okaxis"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 font-mono text-sm text-white focus:outline-none focus:border-[#2563EB]"
-            />
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1.5" htmlFor="setting-upi">
+                  Merchant UPI ID
+                </label>
+                <input
+                  id="setting-upi"
+                  type="text"
+                  required
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value)}
+                  placeholder="veereshbandgar@okaxis"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 font-mono text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1.5" htmlFor="setting-payee">
+                  Display Payee Name
+                </label>
+                <input
+                  id="setting-payee"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={payeeName}
+                  onChange={(e) => setPayeeName(e.target.value)}
+                  placeholder="CineVault Studios"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1.5" htmlFor="setting-qr-url">
+                  Custom QR Image URL (optional)
+                </label>
+                <input
+                  id="setting-qr-url"
+                  type="text"
+                  value={qrCodeUrl.startsWith('data:') ? '' : qrCodeUrl}
+                  onChange={(e) => setQrCodeUrl(e.target.value)}
+                  placeholder="https://... or upload below"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 font-mono text-xs text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+            </div>
+
+            {/* QR Code Upload & Live Preview */}
+            <div className="flex flex-col items-center rounded-xl bg-[#07080B] border border-white/[0.08] p-5 text-center space-y-4">
+              {qrCodeUrl ? (
+                <div className="p-2.5 rounded-xl bg-white shadow-lg">
+                  <img
+                    src={qrCodeUrl}
+                    alt="Uploaded UPI QR Code"
+                    className="w-40 h-40 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-44 h-44 rounded-xl border border-dashed border-white/15 flex flex-col items-center justify-center p-4 text-slate-500">
+                  <Upload className="w-6 h-6 mb-2" />
+                  <p className="text-xs leading-relaxed">
+                    No custom QR uploaded. Checkout uses auto-generated QR from your UPI ID.
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white transition-colors cursor-pointer">
+                  {processingQr ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  {qrCodeUrl ? 'Replace QR Image' : 'Upload UPI QR Code'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleQrFileChange}
+                    className="hidden"
+                  />
+                </label>
+
+                {qrCodeUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setQrCodeUrl('')}
+                    className="px-3 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-xs font-medium text-rose-200 transition-colors cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-          <div>
-            <label className="block text-xs text-slate-300 mb-1.5" htmlFor="setting-payee">
-              Display Payee Name
-            </label>
-            <input
-              id="setting-payee"
-              type="text"
-              required
-              maxLength={80}
-              value={payeeName}
-              onChange={(e) => setPayeeName(e.target.value)}
-              placeholder="CineVault Studios"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/10 text-sm text-white focus:outline-none focus:border-[#2563EB]"
-            />
-          </div>
+
           <button
             type="submit"
-            disabled={savingSettings}
+            disabled={savingSettings || processingQr}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
           >
             {savingSettings && <Loader2 className="w-4 h-4 animate-spin" />}

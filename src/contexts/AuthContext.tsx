@@ -19,6 +19,7 @@ interface AuthContextValue {
   user: User | null;
   authReady: boolean;
   isAdmin: boolean;
+  isAdminEmail: boolean;
   emailVerified: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -156,11 +157,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const emailVerified = Boolean(user?.emailVerified);
-  const isAdmin = Boolean(
-    user &&
-      user.email?.toLowerCase() === ADMIN_EMAIL &&
-      emailVerified,
-  );
+  const isAdminEmail = Boolean(user && user.email?.toLowerCase() === ADMIN_EMAIL);
+  const isAdmin = Boolean(isAdminEmail && emailVerified);
 
   return (
     <AuthContext.Provider
@@ -168,6 +166,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         authReady,
         isAdmin,
+        isAdminEmail,
         emailVerified,
         signInWithGoogle,
         signInWithEmail,

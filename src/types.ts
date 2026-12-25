@@ -24,6 +24,7 @@ export const SCHEMA_LIMITS = {
     pattern: /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,32}$/,
   },
   payeeName: { min: 1, max: 80 },
+  qrCodeUrl: { max: 300000 },
   rejectionReason: { max: 300 },
   price: { min: 1, max: 100000 },
   releaseYear: { min: 1900, max: 2100 },
@@ -95,6 +96,7 @@ export interface PaymentRequest {
 export interface PaymentSettings {
   upiId: string;
   payeeName: string;
+  qrCodeUrl?: string;
   updatedAt?: Timestamp | null;
 }
 

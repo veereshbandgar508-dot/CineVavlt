@@ -349,6 +349,11 @@
           "maxLength": 80,
           "description": "Merchant payee name shown in UPI apps."
         },
+        "qrCodeUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Optional uploaded UPI QR code image (HTTPS URL or compressed data URL)."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",

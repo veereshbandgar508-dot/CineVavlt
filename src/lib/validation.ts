@@ -12,6 +12,18 @@ export function isValidMediaUrl(url: string): boolean {
   );
 }
 
+export function isValidQrCodeUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed.length < 1 || trimmed.length > SCHEMA_LIMITS.qrCodeUrl.max) {
+    return false;
+  }
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  );
+}
+
 export function isValidUtr(utr: string): boolean {
   return SCHEMA_LIMITS.utr.pattern.test(utr.trim());
 }
