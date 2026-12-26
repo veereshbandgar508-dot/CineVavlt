@@ -303,7 +303,7 @@ export function PaymentModal({
               {formatCurrencyINR(movie.price)}
             </p>
             <p className="text-xs text-slate-400 mt-0.5">
-              Pre-filled amount for PhonePe, GPay, Paytm &amp; UPI apps
+              FamPay / UPI QR Code · PhonePe, GPay &amp; Paytm
             </p>
 
             {/* Privacy-safe brand merchant badge (no personal admin details shown) */}
