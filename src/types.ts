@@ -5,7 +5,6 @@ export const DEFAULT_PRICE_INR = 239;
 export const DEFAULT_UPI_ID = 'veereshbandgar@okaxis';
 export const DEFAULT_PAYEE_NAME = 'Star Movies';
 export const PREVIEW_LIMIT_SECONDS = 15;
-export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
 export const TRUST_BANNER_TEXT =
   'Watch 15-second preview, buy & watch full high-quality movie and download. 100% Real & Genuine — Not a Scam! Once purchased, your movie unlocks in just 2 seconds for instant watching and downloading.';
 

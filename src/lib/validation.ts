@@ -152,8 +152,11 @@ export function formatCurrencyINR(amount: number): string {
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
   const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
-  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+  if (mb >= 1024) {
+    const gb = mb / 1024;
+    return `${parseFloat(gb.toFixed(2))} GB`;
+  }
+  return `${Math.round(mb) >= 100 ? Math.round(mb) : parseFloat(mb.toFixed(1))} MB`;
 }
 
 export function formatTimestamp(ts?: { toDate?: () => Date } | null): string {

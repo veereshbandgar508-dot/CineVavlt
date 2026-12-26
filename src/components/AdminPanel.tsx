@@ -30,7 +30,6 @@ import {
 } from '../lib/validation';
 import {
   DEFAULT_PRICE_INR,
-  MAX_UPLOAD_BYTES,
   Movie,
   MovieFormInput,
   PaymentSettings,
@@ -230,11 +229,6 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
       return;
     }
 
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setModalError(`File is ${formatBytes(file.size)}. Maximum allowed upload size is 1 GB.`);
-      return;
-    }
-
     if (target === 'preview') {
       if (previewMeta?.localUrl) {
         URL.revokeObjectURL(previewMeta.localUrl);
@@ -352,7 +346,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
         fullVideoUrl: form.fullVideoUrl.trim(),
         downloadUrl: downloadTarget,
         resolution: (form.resolution.trim() || '1080p Full HD').slice(0, 32),
-        fileSize: (form.fileSize.trim() || '850 MB').slice(0, 32),
+        fileSize: (form.fileSize.trim() || movieMeta?.size || 'HD Video').slice(0, 32),
         updatedAt: serverTimestamp(),
       });
 
@@ -1043,7 +1037,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                 )}
               </div>
 
-              {/* 3. Full Movie File Direct Upload Dropzone (Up to 1 GB) */}
+              {/* 3. Full Movie File Direct Upload Dropzone (Any File Size) */}
               <div className="rounded-xl bg-[#07080B] border border-dashed border-white/15 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1051,14 +1045,19 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                       <Film className="w-4 h-4 text-emerald-400" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-white">
-                        Full Movie File (up to 1GB) *
-                      </p>
-                      <p className="text-[11px] text-slate-400 truncate">
-                        {movieMeta
-                          ? `${movieMeta.name} (${movieMeta.size})`
-                          : 'Choose full HD movie file from phone'}
-                      </p>
+                      <p className="text-xs font-semibold text-white">Full Movie File *</p>
+                      {movieMeta ? (
+                        <p className="text-[11px] text-slate-300 flex items-center gap-1.5 min-w-0 mt-0.5">
+                          <span className="truncate">{movieMeta.name}</span>
+                          <span className="shrink-0 font-mono text-emerald-300 tabular-nums">
+                            ({movieMeta.size})
+                          </span>
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 truncate">
+                          Choose full HD movie file of any size from phone
+                        </p>
+                      )}
                     </div>
                   </div>
                   <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
