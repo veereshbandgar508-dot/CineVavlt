@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Link2,
   Loader2,
   MailCheck,
+  Pencil,
   Plus,
   Receipt,
   RefreshCw,
@@ -38,6 +39,7 @@ import {
   DEFAULT_PRICE_INR,
   Movie,
   MovieFormInput,
+  MovieStream,
   PaymentRequest,
   PaymentSettings,
   SCHEMA_LIMITS,
@@ -104,8 +106,10 @@ export function AdminPanel({
     if (initialTab) setActiveTab(initialTab);
   }, [initialTab]);
 
-  // Movie upload modal state
+  // Movie upload / edit modal state
   const [form, setForm] = useState<MovieFormInput>(EMPTY_FORM);
+  const [editingMovieId, setEditingMovieId] = useState<string | null>(null);
+  const [loadingEditStream, setLoadingEditStream] = useState(false);
   const [priceInput, setPriceInput] = useState<string>(String(DEFAULT_PRICE_INR));
   const [movieModalOpen, setMovieModalOpen] = useState(false);
   const [savingMovie, setSavingMovie] = useState(false);
@@ -207,6 +211,8 @@ export function AdminPanel({
 
   function resetUploadModalState() {
     setForm(EMPTY_FORM);
+    setEditingMovieId(null);
+    setLoadingEditStream(false);
     setPriceInput(String(DEFAULT_PRICE_INR));
     setThumbFileName('');
     setPreviewMeta(null);
@@ -219,6 +225,63 @@ export function AdminPanel({
     setFeedback(null);
     resetUploadModalState();
     setMovieModalOpen(true);
+  }
+
+  async function handleOpenEditMovieModal(movie: Movie) {
+    setFeedback(null);
+    resetUploadModalState();
+    setEditingMovieId(movie.id);
+    setForm({
+      id: movie.id,
+      title: movie.title,
+      synopsis: movie.synopsis,
+      genre: movie.genre || 'Drama',
+      language: movie.language || 'Hindi',
+      duration: movie.duration || '2h 00m',
+      releaseYear: movie.releaseYear || new Date().getFullYear(),
+      thumbnailUrl: movie.thumbnailUrl,
+      backdropUrl: movie.backdropUrl || '',
+      trailerUrl: movie.trailerUrl,
+      fullVideoUrl: '',
+      downloadUrl: '',
+      resolution: '1080p Full HD',
+      fileSize: 'HD Link',
+      price: movie.price,
+      aspectRatio: movie.aspectRatio || '16:9',
+      featured: Boolean(movie.featured),
+    });
+    setPriceInput(String(movie.price));
+    if (movie.trailerUrl && !movie.trailerUrl.startsWith('data:video/')) {
+      setPreviewLinkInput(movie.trailerUrl);
+    } else if (movie.trailerUrl?.startsWith('data:video/')) {
+      const approxBytes = Math.round((movie.trailerUrl.length * 3) / 4);
+      setPreviewMeta({ name: 'Saved preview clip', size: formatBytes(approxBytes) });
+    }
+    setThumbFileName('Current thumbnail');
+    setMovieModalOpen(true);
+
+    setLoadingEditStream(true);
+    try {
+      const streamSnap = await getDoc(doc(db, 'movieStreams', movie.id));
+      if (streamSnap.exists()) {
+        const stream = streamSnap.data() as MovieStream;
+        setForm((prev) =>
+          prev.id === movie.id
+            ? {
+                ...prev,
+                fullVideoUrl: stream.fullVideoUrl || '',
+                downloadUrl: stream.downloadUrl || stream.fullVideoUrl || '',
+                resolution: stream.resolution || '1080p Full HD',
+                fileSize: stream.fileSize || 'HD Link',
+              }
+            : prev,
+        );
+      }
+    } catch (err) {
+      console.error('Could not load movie stream for editing:', err);
+    } finally {
+      setLoadingEditStream(false);
+    }
   }
 
   function handleCloseMovieModal() {
@@ -298,42 +361,82 @@ export function AdminPanel({
   async function commitMovieRecord(candidate: MovieFormInput, parsedPrice: number, successText: string) {
     if (!user) return;
     const downloadTarget = candidate.downloadUrl.trim() || candidate.fullVideoUrl.trim();
+    const isEditing = Boolean(editingMovieId);
 
     setSavingMovie(true);
     try {
-      const movieId = slugifyMovieId(candidate.title);
+      const movieId = editingMovieId || slugifyMovieId(candidate.title);
       const batch = writeBatch(db);
       const movieRef = doc(db, 'movies', movieId);
       const streamRef = doc(db, 'movieStreams', movieId);
 
-      batch.set(movieRef, {
-        title: candidate.title.trim().slice(0, 120),
-        synopsis: (
-          candidate.synopsis.trim() || 'Watch the 15s preview and unlock full HD download.'
-        ).slice(0, 800),
-        genre: (candidate.genre.trim() || 'Drama').slice(0, 40),
-        language: candidate.language,
-        duration: (candidate.duration.trim() || '2h 00m').slice(0, 24),
-        releaseYear: Number(candidate.releaseYear) || new Date().getFullYear(),
-        thumbnailUrl: candidate.thumbnailUrl.trim(),
-        trailerUrl: candidate.trailerUrl.trim(),
-        price: parsedPrice,
-        aspectRatio: candidate.aspectRatio,
-        soldCount: 0,
-        featured: Boolean(candidate.featured),
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (isEditing) {
+        batch.update(movieRef, {
+          title: candidate.title.trim().slice(0, 120),
+          synopsis: (
+            candidate.synopsis.trim() || 'Watch the 15s preview and unlock full HD download.'
+          ).slice(0, 800),
+          genre: (candidate.genre.trim() || 'Drama').slice(0, 40),
+          language: candidate.language,
+          duration: (candidate.duration.trim() || '2h 00m').slice(0, 24),
+          releaseYear: Number(candidate.releaseYear) || new Date().getFullYear(),
+          thumbnailUrl: candidate.thumbnailUrl.trim(),
+          trailerUrl: candidate.trailerUrl.trim(),
+          price: parsedPrice,
+          aspectRatio: candidate.aspectRatio,
+          featured: Boolean(candidate.featured),
+          updatedAt: serverTimestamp(),
+        });
 
-      batch.set(streamRef, {
-        movieId,
-        fullVideoUrl: candidate.fullVideoUrl.trim(),
-        downloadUrl: downloadTarget,
-        resolution: (candidate.resolution.trim() || '1080p Full HD').slice(0, 32),
-        fileSize: (candidate.fileSize.trim() || 'HD Link').slice(0, 32),
-        updatedAt: serverTimestamp(),
-      });
+        const existingStream = await getDoc(streamRef);
+        if (existingStream.exists()) {
+          batch.update(streamRef, {
+            fullVideoUrl: candidate.fullVideoUrl.trim(),
+            downloadUrl: downloadTarget,
+            resolution: (candidate.resolution.trim() || '1080p Full HD').slice(0, 32),
+            fileSize: (candidate.fileSize.trim() || 'HD Link').slice(0, 32),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(streamRef, {
+            movieId,
+            fullVideoUrl: candidate.fullVideoUrl.trim(),
+            downloadUrl: downloadTarget,
+            resolution: (candidate.resolution.trim() || '1080p Full HD').slice(0, 32),
+            fileSize: (candidate.fileSize.trim() || 'HD Link').slice(0, 32),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        batch.set(movieRef, {
+          title: candidate.title.trim().slice(0, 120),
+          synopsis: (
+            candidate.synopsis.trim() || 'Watch the 15s preview and unlock full HD download.'
+          ).slice(0, 800),
+          genre: (candidate.genre.trim() || 'Drama').slice(0, 40),
+          language: candidate.language,
+          duration: (candidate.duration.trim() || '2h 00m').slice(0, 24),
+          releaseYear: Number(candidate.releaseYear) || new Date().getFullYear(),
+          thumbnailUrl: candidate.thumbnailUrl.trim(),
+          trailerUrl: candidate.trailerUrl.trim(),
+          price: parsedPrice,
+          aspectRatio: candidate.aspectRatio,
+          soldCount: 0,
+          featured: Boolean(candidate.featured),
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(streamRef, {
+          movieId,
+          fullVideoUrl: candidate.fullVideoUrl.trim(),
+          downloadUrl: downloadTarget,
+          resolution: (candidate.resolution.trim() || '1080p Full HD').slice(0, 32),
+          fileSize: (candidate.fileSize.trim() || 'HD Link').slice(0, 32),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       await batch.commit();
       handleCloseMovieModal();
@@ -353,7 +456,7 @@ export function AdminPanel({
     setFeedback(null);
 
     if (isProcessingPreview) {
-      setModalError('Preparing preview clip, please wait a moment...');
+      setModalError('Loading preview clip, please wait a moment...');
       return;
     }
     if (!form.title.trim()) {
@@ -366,7 +469,7 @@ export function AdminPanel({
     }
     if (!isValidTrailerUrl(form.trailerUrl)) {
       setModalError(
-        'Please upload a small 15-second preview clip or paste a Google Drive preview link.',
+        'Please upload a crisp 15-second preview clip (under 580 KB) or paste a direct preview video link.',
       );
       return;
     }
@@ -380,7 +483,7 @@ export function AdminPanel({
     const estimatedDocSize = form.thumbnailUrl.length + form.trailerUrl.length + 2048;
     if (estimatedDocSize > 1020000) {
       setModalError(
-        'Combined thumbnail and preview clip are too large. Choose a smaller preview clip or paste a Google Drive preview link.',
+        'Combined thumbnail and preview clip are too large. Paste a direct preview video link (.mp4) or Google Drive preview link to keep crisp HD quality.',
       );
       return;
     }
@@ -391,7 +494,11 @@ export function AdminPanel({
       return;
     }
 
-    await commitMovieRecord(form, Math.round(parsedPrice), 'Movie published successfully!');
+    await commitMovieRecord(
+      form,
+      Math.round(parsedPrice),
+      editingMovieId ? `Updated "${form.title.trim()}".` : 'Movie published successfully!',
+    );
   }
 
   async function handleDeleteClip(movie: Movie) {
@@ -663,19 +770,31 @@ export function AdminPanel({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteClip(movie)}
-                    disabled={busyId === movie.id}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-600 border border-rose-500/35 hover:border-rose-500 text-xs font-semibold text-rose-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {busyId === movie.id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )}
-                    Delete
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenEditMovieModal(movie)}
+                      disabled={busyId === movie.id}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.08] hover:bg-[#2563EB] border border-white/15 hover:border-[#2563EB] text-xs font-semibold text-slate-100 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteClip(movie)}
+                      disabled={busyId === movie.id}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-600 border border-rose-500/35 hover:border-rose-500 text-xs font-semibold text-rose-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {busyId === movie.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      Delete
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -956,10 +1075,12 @@ export function AdminPanel({
             <div className="flex items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
               <div>
                 <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-                  Upload New Movie
+                  {editingMovieId ? 'Edit Movie' : 'Upload New Movie'}
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Upload poster &amp; 15s preview clip, then paste your private full movie link.
+                  {editingMovieId
+                    ? 'Update movie details, price, poster, 15s preview clip, or full movie link.'
+                    : 'Upload poster & crisp 15s preview clip, then paste your private full movie link.'}
                 </p>
               </div>
               <button
@@ -1105,7 +1226,7 @@ export function AdminPanel({
                     <img
                       src={form.thumbnailUrl}
                       alt="Selected thumbnail preview"
-                      className="w-16 h-22 rounded-lg object-cover border border-white/15 bg-[#0F1117]"
+                      className="w-28 aspect-video rounded-lg object-cover border border-white/15 bg-[#0F1117]"
                     />
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                       <CheckCircle2 className="w-4 h-4" />
@@ -1115,7 +1236,7 @@ export function AdminPanel({
                 )}
               </div>
 
-              {/* 2. 15-Second Preview Clip (Direct Local Save to Firestore — No Storage Needed) */}
+              {/* 2. 15-Second Preview Clip (Original Quality & Full Sound — No Compression) */}
               <div className="rounded-xl bg-[#07080B] border border-dashed border-white/15 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1126,8 +1247,8 @@ export function AdminPanel({
                       <p className="text-xs font-semibold text-white">15-Second Preview Clip *</p>
                       <p className="text-[11px] text-slate-400 truncate">
                         {previewMeta
-                          ? `${previewMeta.name} (${previewMeta.size})`
-                          : 'Saved directly inside database (auto-compressed under 800 KB)'}
+                          ? `${previewMeta.name} (${previewMeta.size}) — original quality & sound`
+                          : 'Zero compression — upload a crisp clip under 580 KB or paste a link below'}
                       </p>
                     </div>
                   </div>
@@ -1150,7 +1271,7 @@ export function AdminPanel({
                 {isProcessingPreview && (
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] font-mono text-blue-300 tabular-nums">
-                      <span>Preparing &amp; compressing clip...</span>
+                      <span>Reading original clip with full audio...</span>
                       <span>{previewProgress}%</span>
                     </div>
                     <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
@@ -1173,18 +1294,18 @@ export function AdminPanel({
                     />
                     <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                       <CheckCircle2 className="w-4 h-4" />
-                      Preview clip ready ({previewMeta?.size || 'under 800 KB'}) — saves instantly!
+                      Original quality &amp; sound ready ({previewMeta?.size || 'saved clip'})
                     </p>
                   </div>
                 )}
 
-                {/* Optional Google Drive / direct link fallback */}
+                {/* Direct preview video link (for full HD clips over 580 KB) */}
                 <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
                   <label
                     htmlFor="modal-preview-link"
-                    className="block text-[11px] text-slate-400"
+                    className="block text-[11px] text-slate-300 font-medium"
                   >
-                    Or paste Google Drive / direct preview link (optional fallback)
+                    Or paste direct HD preview video link (.mp4 / Google Drive / YouTube)
                   </label>
                   <input
                     id="modal-preview-link"
@@ -1192,15 +1313,15 @@ export function AdminPanel({
                     maxLength={500}
                     value={previewLinkInput}
                     onChange={(e) => handlePreviewLinkChange(e.target.value)}
-                    placeholder="https://drive.google.com/file/d/... or direct .mp4 preview URL"
+                    placeholder="https://... .mp4 direct link or Google Drive preview URL"
                     className="w-full px-3 py-2 rounded-lg bg-[#0F1117] border border-white/10 font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
                   />
                   {previewLinkInput.trim() && isValidTrailerUrl(previewLinkInput) && (
                     <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       {parseGoogleDriveEmbedUrl(previewLinkInput)
-                        ? 'Google Drive preview link ready'
-                        : 'Preview link ready'}
+                        ? 'Google Drive HD preview link ready'
+                        : 'Direct HD preview link ready (no compression)'}
                     </p>
                   )}
                 </div>
@@ -1240,8 +1361,13 @@ export function AdminPanel({
                       downloadUrl: url,
                     }));
                   }}
-                  placeholder="https://drive.google.com/file/d/... or Terabox / MediaFire link"
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#0F1117] border border-white/10 font-mono text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  placeholder={
+                    loadingEditStream
+                      ? 'Loading saved movie link...'
+                      : 'https://drive.google.com/file/d/... or Terabox / MediaFire link'
+                  }
+                  disabled={loadingEditStream}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#0F1117] border border-white/10 font-mono text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 disabled:opacity-60"
                 />
 
                 {form.fullVideoUrl.trim() && isValidMediaUrl(form.fullVideoUrl) && (
@@ -1263,19 +1389,27 @@ export function AdminPanel({
               </button>
               <button
                 type="submit"
-                disabled={savingMovie || thumbBusy || isProcessingPreview}
+                disabled={savingMovie || loadingEditStream || thumbBusy || isProcessingPreview}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
               >
-                {savingMovie || isProcessingPreview ? (
+                {savingMovie || loadingEditStream || isProcessingPreview ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
+                ) : editingMovieId ? (
+                  <Pencil className="w-4 h-4" />
                 ) : (
                   <Plus className="w-4 h-4" />
                 )}
                 {isProcessingPreview
-                  ? 'Preparing preview clip...'
-                  : savingMovie
-                    ? 'Publishing...'
-                    : 'Publish Movie'}
+                  ? 'Reading preview clip...'
+                  : loadingEditStream
+                    ? 'Loading movie...'
+                    : savingMovie
+                      ? editingMovieId
+                        ? 'Saving...'
+                        : 'Publishing...'
+                      : editingMovieId
+                        ? 'Save Changes'
+                        : 'Publish Movie'}
               </button>
             </div>
           </form>

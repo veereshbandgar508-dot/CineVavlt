@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { Bell, CheckCircle2, Clock, Film, Loader2, Lock, Play, X } from 'lucide-react';
+import { Bell, Film, Loader2, Play, X } from 'lucide-react';
 import { AdminPanel, AdminTab } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LiveStatsBar } from './components/LiveStatsBar';
 import { MovieCard } from './components/MovieCard';
 import { MyLibraryPage } from './components/MyLibraryPage';
 import { Navbar } from './components/Navbar';
@@ -21,7 +25,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PWAInstallButton, ShareAppButton } from './components/PWAInstallButton';
 import { SupportModal } from './components/SupportModal';
-import { TrailerModal } from './components/TrailerModal';
+import { TrailerModal, TrailerModalHandle } from './components/TrailerModal';
 import { TrustBanner } from './components/TrustBanner';
 import { WatchDownloadPage } from './components/WatchDownloadPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -31,7 +35,7 @@ import {
   showBrowserNotification,
   triggerDeviceVibration,
 } from './lib/notifications';
-import { formatCurrencyINR, openExternalLink } from './lib/validation';
+import { openExternalLink } from './lib/validation';
 import {
   AppView,
   DEFAULT_PAYEE_NAME,
@@ -40,6 +44,7 @@ import {
   MovieStream,
   PaymentRequest,
   PaymentSettings,
+  PublicStats,
 } from './types';
 
 function sortByCreatedDesc(items: PaymentRequest[]): PaymentRequest[] {
@@ -67,6 +72,11 @@ function StarMoviesApp() {
     upiId: DEFAULT_UPI_ID,
     payeeName: DEFAULT_PAYEE_NAME,
   });
+  const [publicStats, setPublicStats] = useState<PublicStats>({
+    totalUsers: 0,
+    totalSold: 0,
+  });
+  const [activeOnline, setActiveOnline] = useState<number>(1);
 
   // Modals & action feedback
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -83,6 +93,7 @@ function StarMoviesApp() {
   } | null>(null);
 
   // Refs to detect newly added unlocks & purchases after initial load
+  const trailerModalRef = useRef<TrailerModalHandle | null>(null);
   const seenUnlockIdsRef = useRef<Set<string> | null>(null);
   const seenAdminPaymentIdsRef = useRef<Set<string> | null>(null);
   const recentAutoUnlockIdRef = useRef<string | null>(null);
@@ -121,7 +132,6 @@ function StarMoviesApp() {
           ...(d.data() as Omit<Movie, 'id'>),
         }));
         docs.sort((a, b) => {
-          if (a.featured !== b.featured) return a.featured ? -1 : 1;
           const aMs =
             a.createdAt && typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : 0;
           const bMs =
@@ -154,6 +164,81 @@ function StarMoviesApp() {
       () => {},
     );
     return unsubscribe;
+  }, []);
+
+  // Subscribe to public aggregate stats (App Downloads / Users & Total Movies Sold)
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      doc(db, 'stats', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as PublicStats;
+          setPublicStats({
+            totalUsers: Number(data.totalUsers || 0),
+            totalSold: Number(data.totalSold || 0),
+          });
+        }
+      },
+      () => {},
+    );
+    return unsubscribe;
+  }, []);
+
+  // Live anonymous presence heartbeat & active users online counter
+  useEffect(() => {
+    const storageKey = 'star_movies_presence_id';
+    let sessionId = '';
+    try {
+      sessionId = window.sessionStorage.getItem(storageKey) || '';
+      if (!sessionId || !/^[a-zA-Z0-9_-]{6,64}$/.test(sessionId)) {
+        sessionId = `s_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        window.sessionStorage.setItem(storageKey, sessionId);
+      }
+    } catch {
+      sessionId = `s_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    const presenceRef = doc(db, 'presence', sessionId);
+    const beat = () => {
+      void setDoc(presenceRef, {
+        sessionId,
+        lastActive: serverTimestamp(),
+      }).catch(() => {});
+    };
+
+    beat();
+    const interval = window.setInterval(beat, 45000);
+
+    const presenceQuery = query(collection(db, 'presence'), limit(100));
+    const unsubscribe = onSnapshot(
+      presenceQuery,
+      (snap) => {
+        const cutoff = Date.now() - 2 * 60 * 1000;
+        let count = 0;
+        snap.docs.forEach((d) => {
+          const data = d.data() as { lastActive?: { toMillis?: () => number } };
+          const ms =
+            data.lastActive && typeof data.lastActive.toMillis === 'function'
+              ? data.lastActive.toMillis()
+              : Date.now();
+          if (ms >= cutoff) count += 1;
+        });
+        setActiveOnline(Math.max(1, count));
+      },
+      () => {},
+    );
+
+    const cleanup = () => {
+      void deleteDoc(presenceRef).catch(() => {});
+    };
+    window.addEventListener('beforeunload', cleanup);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('beforeunload', cleanup);
+      unsubscribe();
+      cleanup();
+    };
   }, []);
 
   // Subscribe to signed-in user's unlocked movies + instant "Your movie is ready to watch!" notification
@@ -284,10 +369,13 @@ function StarMoviesApp() {
     return catalogMovies.filter((m) => (m.language || 'Hindi') === languageFilter);
   }, [catalogMovies, languageFilter]);
 
-  const heroMovie = useMemo(
-    () => catalogMovies.find((m) => m.featured) || catalogMovies[0],
-    [catalogMovies],
-  );
+  const displayStats = useMemo<PublicStats>(() => {
+    const movieSoldSum = liveMovies.reduce((sum, m) => sum + Number(m.soldCount || 0), 0);
+    return {
+      totalUsers: publicStats.totalUsers,
+      totalSold: Math.max(publicStats.totalSold, movieSoldSum),
+    };
+  }, [publicStats, liveMovies]);
 
   const selectedMovie = useMemo(
     () => catalogMovies.find((m) => m.id === selectedMovieId) || null,
@@ -324,6 +412,14 @@ function StarMoviesApp() {
     setSelectedMovieId(movie.id);
     setActiveView('watch');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleOpenTrailer(movie: Movie) {
+    // Flush synchronously inside the user's click event so mobile browsers allow full unmuted audio
+    flushSync(() => {
+      setTrailerMovie(movie);
+    });
+    trailerModalRef.current?.playWithSound();
   }
 
   async function handlePublishStarterFromHome() {
@@ -426,77 +522,20 @@ function StarMoviesApp() {
       <main className="flex-1">
         {activeView === 'home' && (
           <>
-            {/* Widescreen Featured Hero Spotlight */}
-            {heroMovie && (
-              <section className="relative w-full overflow-hidden border-b border-white/[0.06]">
-                <div className="relative min-h-[440px] sm:min-h-[520px] lg:min-h-[580px] flex items-end">
-                  <img
-                    src={heroMovie.backdropUrl || heroMovie.thumbnailUrl}
-                    alt={heroMovie.title}
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 w-full h-full object-cover object-center"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#07080B] via-[#07080B]/55 to-[#07080B]/20" />
-                  <div className="absolute inset-0 bg-gradient-to-r from-[#07080B]/95 via-[#07080B]/60 to-transparent" />
+            {/* Clean Dark Cinematic Hero Banner (Uploaded movies appear strictly below) */}
+            <section className="relative w-full overflow-hidden border-b border-white/[0.06] bg-[#07080B]">
+              <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(37,99,235,0.18),_transparent_62%)] pointer-events-none" />
+              <div className="absolute inset-0 bg-gradient-to-b from-[#0C111E]/90 via-[#080A10] to-[#07080B] pointer-events-none" />
 
-                  <div className="relative z-10 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-16">
-                    <div className="max-w-xl">
-                      <p className="text-xs sm:text-sm font-medium text-blue-300 tabular-nums">
-                        Featured
-                        {heroMovie.language ? ` · ${heroMovie.language}` : ''} · {heroMovie.genre} ·{' '}
-                        {heroMovie.duration} · Sold: {heroMovie.soldCount ?? 0}
-                      </p>
-                      <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-bold text-white tracking-tight mt-3 leading-[1.05]">
-                        {heroMovie.title}
-                      </h1>
-                      <p className="text-sm sm:text-base text-slate-300 leading-relaxed mt-3.5 max-w-lg">
-                        {heroMovie.synopsis}
-                      </p>
+              <div className="relative z-10 max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 py-14 sm:py-20 text-center">
+                <h1 className="font-display text-2xl sm:text-4xl lg:text-[2.75rem] font-bold text-white tracking-tight leading-[1.2] max-w-3xl mx-auto">
+                  New movies and funny comedy dark romantic movies — this app Movie Star App
+                </h1>
+              </div>
+            </section>
 
-                      <div className="mt-6 flex flex-wrap items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setTrailerMovie(heroMovie)}
-                          className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-white hover:bg-slate-100 text-slate-950 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <Play className="w-4 h-4 fill-current" />
-                          15s Preview
-                        </button>
-
-                        {unlockedIds.has(heroMovie.id) ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenWatch(heroMovie)}
-                            className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-4 h-4" />
-                            Watch & Download HD
-                          </button>
-                        ) : hasPendingRequest(heroMovie.id) ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenWatch(heroMovie)}
-                            className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <Clock className="w-4 h-4" />
-                            Verification Pending
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenBuy(heroMovie)}
-                            className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
-                          >
-                            <Lock className="w-4 h-4" />
-                            Buy Now - {formatCurrencyINR(heroMovie.price)}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            )}
+            {/* Live Public Stats Cards (Visible to Users & Admin) */}
+            <LiveStatsBar stats={displayStats} activeOnline={activeOnline} />
 
             {/* Prominent Home Screen Trust Banner */}
             <TrustBanner />
@@ -569,8 +608,8 @@ function StarMoviesApp() {
               </div>
 
               {!moviesLoaded ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                  {[0, 1, 2, 3].map((idx) => (
+                <div className="flex flex-col gap-6 max-w-2xl mx-auto">
+                  {[0, 1, 2].map((idx) => (
                     <div
                       key={idx}
                       className="aspect-video rounded-xl bg-[#0F1117] border border-white/[0.06] animate-pulse"
@@ -582,14 +621,14 @@ function StarMoviesApp() {
                   No {languageFilter === 'All' ? '' : `${languageFilter} `}movies added yet.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                <div className="flex flex-col gap-6 max-w-2xl mx-auto">
                   {filteredMovies.map((movie) => (
                     <MovieCard
                       key={movie.id}
                       movie={movie}
                       unlocked={unlockedIds.has(movie.id)}
                       hasPending={hasPendingRequest(movie.id)}
-                      onWatchTrailer={(m) => setTrailerMovie(m)}
+                      onWatchTrailer={handleOpenTrailer}
                       onBuy={handleOpenBuy}
                       onOpenWatch={handleOpenWatch}
                     />
@@ -607,7 +646,7 @@ function StarMoviesApp() {
             latestRequest={getLatestRequest(selectedMovie.id)}
             onBack={() => setActiveView('home')}
             onBuy={handleOpenBuy}
-            onWatchTrailer={(m) => setTrailerMovie(m)}
+            onWatchTrailer={handleOpenTrailer}
           />
         )}
 
@@ -676,6 +715,7 @@ function StarMoviesApp() {
       />
 
       <TrailerModal
+        ref={trailerModalRef}
         movie={trailerMovie}
         unlocked={trailerMovie ? unlockedIds.has(trailerMovie.id) : false}
         hasPending={trailerMovie ? hasPendingRequest(trailerMovie.id) : false}

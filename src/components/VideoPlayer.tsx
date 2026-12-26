@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertCircle, Lock, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import {
   formatCurrencyINR,
@@ -6,6 +6,10 @@ import {
   parseYouTubeEmbedUrl,
 } from '../lib/validation';
 import { VideoAspectRatio } from '../types';
+
+export interface VideoPlayerHandle {
+  playWithSound: () => void;
+}
 
 interface VideoPlayerProps {
   src: string;
@@ -21,19 +25,22 @@ interface VideoPlayerProps {
   onBuyNow?: () => void;
 }
 
-export function VideoPlayer({
-  src,
-  poster,
-  title,
-  autoPlay = false,
-  aspectRatio = '16:9',
-  fillCover = false,
-  defaultUnmuted = false,
-  showAudioToggle = false,
-  previewLimitSeconds,
-  price,
-  onBuyNow,
-}: VideoPlayerProps) {
+export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(function VideoPlayer(
+  {
+    src,
+    poster,
+    title,
+    autoPlay = false,
+    aspectRatio = '16:9',
+    fillCover = false,
+    defaultUnmuted = false,
+    showAudioToggle = false,
+    previewLimitSeconds,
+    price,
+    onBuyNow,
+  },
+  ref,
+) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [failed, setFailed] = useState(false);
   const [previewEnded, setPreviewEnded] = useState(false);
@@ -44,6 +51,25 @@ export function VideoPlayer({
   const youtubeEmbed = parseYouTubeEmbedUrl(src);
   const driveEmbed = parseGoogleDriveEmbedUrl(src);
   const isDataVideo = src.startsWith('data:video/');
+
+  useImperativeHandle(ref, () => ({
+    playWithSound() {
+      const video = videoRef.current;
+      if (!video) return;
+      video.muted = false;
+      video.volume = 1.0;
+      setIsMuted(false);
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          // If the device still blocks unmuted autoplay, play muted and show clear Unmute button
+          video.muted = true;
+          setIsMuted(true);
+          void video.play().catch(() => {});
+        });
+      }
+    },
+  }));
 
   useEffect(() => {
     setFailed(false);
@@ -56,14 +82,13 @@ export function VideoPlayer({
     const video = videoRef.current;
     if (!video) return;
 
-    video.volume = 1;
+    video.volume = 1.0;
     video.muted = !defaultUnmuted;
     setIsMuted(!defaultUnmuted);
 
     const playPromise = video.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
-        // Browser autoplay policy blocked unmuted playback — fall back to muted autoplay cleanly
         video.muted = true;
         setIsMuted(true);
         void video.play().catch(() => {});
@@ -88,16 +113,18 @@ export function VideoPlayer({
   }
 
   function handleReplayPreview() {
-    if (!videoRef.current) return;
-    videoRef.current.currentTime = 0;
+    const video = videoRef.current;
+    if (!video) return;
+    video.currentTime = 0;
+    video.muted = false;
+    video.volume = 1.0;
+    setIsMuted(false);
     setPreviewEnded(false);
     setSecondsLeft(previewLimitSeconds ?? null);
-    void videoRef.current.play().catch(() => {
-      if (videoRef.current) {
-        videoRef.current.muted = true;
-        setIsMuted(true);
-        void videoRef.current.play().catch(() => {});
-      }
+    void video.play().catch(() => {
+      video.muted = true;
+      setIsMuted(true);
+      void video.play().catch(() => {});
     });
   }
 
@@ -107,7 +134,7 @@ export function VideoPlayer({
     const nextMuted = !video.muted;
     video.muted = nextMuted;
     if (!nextMuted) {
-      video.volume = 1;
+      video.volume = 1.0;
       if (video.paused) {
         void video.play().catch(() => {});
       }
@@ -154,7 +181,7 @@ export function VideoPlayer({
         <AlertCircle className="w-7 h-7 text-amber-400 mb-3" />
         <p className="text-sm font-medium text-white">Video stream unavailable</p>
         <p className="text-xs text-slate-400 mt-1 max-w-xs">
-          Verify the video link is a direct MP4/WebM stream or a YouTube URL.
+          Verify the video link is a direct MP4/WebM stream or a Google Drive / YouTube URL.
         </p>
       </div>
     );
@@ -198,20 +225,23 @@ export function VideoPlayer({
         <button
           type="button"
           onClick={handleToggleMute}
-          aria-label={isMuted ? 'Unmute video' : 'Mute video'}
-          className={`absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer ${
+          aria-label={isMuted ? 'Unmute video' : 'Sound on — tap to mute'}
+          className={`absolute top-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer ${
             isMuted
               ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border border-blue-300/40 shadow-lg'
-              : 'bg-black/70 hover:bg-black/85 text-white border border-white/20'
+              : 'bg-black/75 hover:bg-black/90 text-emerald-300 border border-emerald-400/35'
           }`}
         >
           {isMuted ? (
             <>
               <VolumeX className="w-3.5 h-3.5" />
-              <span>Tap to Unmute</span>
+              <span>Unmute</span>
             </>
           ) : (
-            <Volume2 className="w-3.5 h-3.5" />
+            <>
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Sound On</span>
+            </>
           )}
         </button>
       )}
@@ -223,7 +253,7 @@ export function VideoPlayer({
             15-Second Preview Ended
           </h3>
           <p className="text-xs text-slate-300 mt-1.5 max-w-xs leading-relaxed">
-            Unlock the full movie in 720p HD with instant one-click device download.
+            Unlock the full movie in 720p / 1080p HD with instant one-click device download.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             {onBuyNow && (
@@ -249,4 +279,4 @@ export function VideoPlayer({
       )}
     </div>
   );
-}
+});

@@ -318,10 +318,11 @@ function blobToCleanVideoDataUrl(blob: Blob, mimeOverride: string): Promise<stri
 }
 
 /**
- * Converts a selected short preview clip directly into a compact base64 data URL
- * (under 800,000 chars) so it saves straight inside Firestore with zero Storage calls.
- * - Files already <= 580 KB encode immediately with original audio & video.
- * - Larger files are automatically compressed in the browser (up to 15 seconds).
+ * Encodes a short preview clip directly into a compact base64 data URL
+ * WITHOUT destructive re-compression so original crisp video quality and
+ * 100% of the original audio/sound track are preserved untouched.
+ * Clips larger than ~580 KB should use a direct preview video URL or
+ * Google Drive preview link so they never get blurred or muted.
  */
 export async function compressPreviewClipToDataUrl(
   file: File,
@@ -331,127 +332,19 @@ export async function compressPreviewClipToDataUrl(
     onProgress?: (pct: number) => void;
   },
 ): Promise<string> {
-  const maxSeconds = options?.maxSeconds ?? 15;
   const maxDataUrlLen = options?.maxDataUrlLen ?? SCHEMA_LIMITS.trailerUrl.max;
   const onProgress = options?.onProgress;
 
-  // Fast path: already small enough to store directly without re-encoding
-  if (file.size <= 580 * 1024) {
-    onProgress?.(40);
-    const mime = normalizeVideoMimeForDataUrl(file.type, file.name);
-    const dataUrl = await blobToCleanVideoDataUrl(file, mime);
-    onProgress?.(100);
-    if (dataUrl.length <= maxDataUrlLen) {
-      return dataUrl;
-    }
-  }
+  onProgress?.(25);
+  const mime = normalizeVideoMimeForDataUrl(file.type, file.name);
+  const dataUrl = await blobToCleanVideoDataUrl(file, mime);
+  onProgress?.(100);
 
-  // Fallback client-side compression via <video> + <canvas> + MediaRecorder
-  if (typeof MediaRecorder === 'undefined') {
-    throw new Error(
-      'Clip is over 580 KB and this browser cannot auto-compress video. Please pick a smaller clip under 580 KB or paste a Google Drive preview link below.',
-    );
-  }
-
-  const candidateTypes = [
-    'video/webm;codecs=vp8',
-    'video/webm',
-    'video/mp4',
-  ];
-  const chosenMime = candidateTypes.find((t) => MediaRecorder.isTypeSupported(t));
-  if (!chosenMime) {
-    throw new Error(
-      'Clip is over 580 KB and auto-compression is unavailable on this device. Please select a smaller clip or paste a Google Drive preview link below.',
-    );
-  }
-
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const video = document.createElement('video');
-    video.src = objectUrl;
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-
-    await new Promise<void>((resolve, reject) => {
-      video.onloadedmetadata = () => resolve();
-      video.onerror = () => reject(new Error('Could not decode that preview video file.'));
-    });
-
-    const targetDuration = Math.min(maxSeconds, Math.max(1, video.duration || maxSeconds));
-    const maxDim = 400;
-    const scale = Math.min(1, maxDim / Math.max(video.videoWidth || 640, video.videoHeight || 360));
-    const width = Math.max(2, Math.round(((video.videoWidth || 640) * scale) / 2) * 2);
-    const height = Math.max(2, Math.round(((video.videoHeight || 360) * scale) / 2) * 2);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Browser canvas unavailable for video compression.');
-    }
-
-    const canvasStream = canvas.captureStream(18);
-    // Calculate tight video bitrate so 15s stays comfortably under ~520 KB raw
-    const targetBitsPerSec = Math.max(90000, Math.min(260000, Math.floor((480 * 1024 * 8) / targetDuration)));
-    const recorder = new MediaRecorder(canvasStream, {
-      mimeType: chosenMime,
-      videoBitsPerSecond: targetBitsPerSec,
-    });
-
-    const chunks: BlobPart[] = [];
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-    };
-
-    const donePromise = new Promise<Blob>((resolve, reject) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: chosenMime }));
-      recorder.onerror = () => reject(new Error('Video compression failed in this browser.'));
-    });
-
-    recorder.start(250);
-    video.currentTime = 0;
-    await video.play();
-
-    await new Promise<void>((resolve) => {
-      let stopped = false;
-      const finish = () => {
-        if (stopped) return;
-        stopped = true;
-        video.pause();
-        if (recorder.state !== 'inactive') recorder.stop();
-        resolve();
-      };
-      const tick = () => {
-        if (stopped) return;
-        ctx.drawImage(video, 0, 0, width, height);
-        const pct = Math.min(96, Math.round((video.currentTime / targetDuration) * 100));
-        onProgress?.(pct);
-        if (video.ended || video.currentTime >= targetDuration) {
-          finish();
-          return;
-        }
-        requestAnimationFrame(tick);
-      };
-      video.onended = finish;
-      setTimeout(finish, (targetDuration + 1.5) * 1000);
-      requestAnimationFrame(tick);
-    });
-
-    const compressedBlob = await donePromise;
-    const cleanMime = normalizeVideoMimeForDataUrl(chosenMime);
-    const dataUrl = await blobToCleanVideoDataUrl(compressedBlob, cleanMime);
-    onProgress?.(100);
-
-    if (dataUrl.length > maxDataUrlLen) {
-      throw new Error(
-        `Even after compression this clip is ${formatBytes(compressedBlob.size)} (too large for direct save). Please pick a shorter/smaller clip or paste a Google Drive preview link below.`,
-      );
-    }
-
+  if (dataUrl.length <= maxDataUrlLen) {
     return dataUrl;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
   }
+
+  throw new Error(
+    `This clip is ${formatBytes(file.size)} (over the 580 KB crisp direct-save limit). To keep original HD quality and full sound without blur, paste a direct preview video link (.mp4) or Google Drive preview link below.`,
+  );
 }
