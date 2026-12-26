@@ -29,6 +29,8 @@ export const SCHEMA_LIMITS = {
   },
   payeeName: { min: 1, max: 80 },
   qrCodeUrl: { max: 300000 },
+  thumbnailUploadMax: 180000,
+  trailerUrl: { min: 1, max: 800000 },
   rejectionReason: { max: 300 },
   price: { min: 1, max: 100000 },
   releaseYear: { min: 1900, max: 2100 },

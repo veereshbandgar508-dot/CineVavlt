@@ -1,6 +1,10 @@
 import { useRef, useState } from 'react';
 import { AlertCircle, Lock, RotateCcw } from 'lucide-react';
-import { formatCurrencyINR, parseYouTubeEmbedUrl } from '../lib/validation';
+import {
+  formatCurrencyINR,
+  parseGoogleDriveEmbedUrl,
+  parseYouTubeEmbedUrl,
+} from '../lib/validation';
 import { VideoAspectRatio } from '../types';
 
 interface VideoPlayerProps {
@@ -31,6 +35,8 @@ export function VideoPlayer({
     previewLimitSeconds ?? null,
   );
   const youtubeEmbed = parseYouTubeEmbedUrl(src);
+  const driveEmbed = parseGoogleDriveEmbedUrl(src);
+  const isDataVideo = src.startsWith('data:video/');
 
   const frameClass =
     aspectRatio === '9:16'
@@ -54,6 +60,20 @@ export function VideoPlayer({
     setPreviewEnded(false);
     setSecondsLeft(previewLimitSeconds ?? null);
     void videoRef.current.play();
+  }
+
+  if (driveEmbed) {
+    return (
+      <div className={frameClass}>
+        <iframe
+          src={driveEmbed}
+          title={title}
+          className="w-full h-full border-0"
+          allow="autoplay; fullscreen"
+          allowFullScreen
+        />
+      </div>
+    );
   }
 
   if (youtubeEmbed) {
@@ -97,7 +117,7 @@ export function VideoPlayer({
         controls={!previewEnded}
         autoPlay={autoPlay}
         playsInline
-        preload="metadata"
+        preload={isDataVideo ? 'auto' : 'metadata'}
         controlsList="nodownload"
         onTimeUpdate={handleTimeUpdate}
         onEnded={() => {

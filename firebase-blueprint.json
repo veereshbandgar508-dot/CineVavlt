@@ -47,8 +47,8 @@
         "trailerUrl": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 500,
-          "description": "Public 15-second preview video URL."
+          "maxLength": 800000,
+          "description": "Public 15-second preview video URL or compressed MP4/WebM data URL under 800KB."
         },
         "price": {
           "type": "number",
