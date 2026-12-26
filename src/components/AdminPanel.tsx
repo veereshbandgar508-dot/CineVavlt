@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Film,
   Image as ImageIcon,
+  Link2,
   Loader2,
   MailCheck,
   Pause,
@@ -56,11 +57,13 @@ const EMPTY_FORM: MovieFormInput = {
   fullVideoUrl: '',
   downloadUrl: '',
   resolution: '1080p Full HD',
-  fileSize: '850 MB',
+  fileSize: 'HD Link',
   price: DEFAULT_PRICE_INR,
   aspectRatio: '16:9',
   featured: false,
 };
+
+const MAX_PREVIEW_BYTES = 15 * 1024 * 1024; // 15 MB
 
 type AdminTab = 'movies' | 'settings';
 
@@ -130,20 +133,15 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
   const [seeding, setSeeding] = useState(false);
   const [thumbBusy, setThumbBusy] = useState(false);
 
-  // Upload progress bars & selected file metadata
+  // Upload progress bar & selected file metadata (preview clip only)
   const [thumbFileName, setThumbFileName] = useState<string>('');
   const [previewUpload, setPreviewUpload] = useState<UploadProgressState | null>(null);
   const [previewMeta, setPreviewMeta] = useState<{ name: string; size: string; localUrl: string } | null>(null);
-  const [movieUpload, setMovieUpload] = useState<UploadProgressState | null>(null);
-  const [movieMeta, setMovieMeta] = useState<{ name: string; size: string } | null>(null);
   const [modalError, setModalError] = useState<string>('');
 
   const previewTaskRef = useRef<UploadTask | null>(null);
-  const movieTaskRef = useRef<UploadTask | null>(null);
   const previewUploadingRef = useRef(false);
-  const movieUploadingRef = useRef(false);
   const latestFormRef = useRef<MovieFormInput>(EMPTY_FORM);
-  const latestMovieMetaRef = useRef<{ name: string; size: string } | null>(null);
 
   // Brand Logo & Payment Settings state
   const [logoUrl, setLogoUrl] = useState(paymentSettings.logoUrl || '');
@@ -171,10 +169,6 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
   }, [form]);
 
   useEffect(() => {
-    latestMovieMetaRef.current = movieMeta;
-  }, [movieMeta]);
-
-  useEffect(() => {
     return () => {
       if (previewMeta?.localUrl) {
         URL.revokeObjectURL(previewMeta.localUrl);
@@ -183,19 +177,18 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
   }, [previewMeta?.localUrl]);
 
   useEffect(() => {
-    const isUploading = Boolean(previewUpload || movieUpload);
-    if (!isUploading) return;
+    if (!previewUpload) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [previewUpload, movieUpload]);
+  }, [previewUpload]);
 
   const liveMovies = useMemo(() => movies.filter((m) => !m.isPreviewOnly), [movies]);
 
-  const isUploadingAnyVideo = Boolean(previewUpload || movieUpload);
+  const isUploadingPreview = Boolean(previewUpload);
 
   const canAutoPublish = useCallback((candidate: MovieFormInput): boolean => {
     const parsedPrice = Number(candidate.price);
@@ -277,12 +270,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
       previewTaskRef.current.cancel();
       previewTaskRef.current = null;
     }
-    if (movieTaskRef.current) {
-      movieTaskRef.current.cancel();
-      movieTaskRef.current = null;
-    }
     previewUploadingRef.current = false;
-    movieUploadingRef.current = false;
     if (previewMeta?.localUrl) {
       URL.revokeObjectURL(previewMeta.localUrl);
     }
@@ -290,10 +278,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
     latestFormRef.current = EMPTY_FORM;
     setThumbFileName('');
     setPreviewMeta(null);
-    setMovieMeta(null);
-    latestMovieMetaRef.current = null;
     setPreviewUpload(null);
-    setMovieUpload(null);
     setModalError('');
   }
 
@@ -362,7 +347,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
         fullVideoUrl: candidate.fullVideoUrl.trim(),
         downloadUrl: downloadTarget,
         resolution: (candidate.resolution.trim() || '1080p Full HD').slice(0, 32),
-        fileSize: (candidate.fileSize.trim() || latestMovieMetaRef.current?.size || 'HD Video').slice(0, 32),
+        fileSize: (candidate.fileSize.trim() || 'HD Link').slice(0, 32),
         updatedAt: serverTimestamp(),
       });
 
@@ -377,88 +362,66 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
     }
   }
 
-  function handleTogglePauseUpload(target: 'preview' | 'full') {
-    const task = target === 'preview' ? previewTaskRef.current : movieTaskRef.current;
-    const state = target === 'preview' ? previewUpload : movieUpload;
-    const setter = target === 'preview' ? setPreviewUpload : setMovieUpload;
-    if (!task || !state) return;
+  function handleTogglePausePreviewUpload() {
+    const task = previewTaskRef.current;
+    if (!task || !previewUpload) return;
 
-    if (state.paused) {
+    if (previewUpload.paused) {
       task.resume();
-      setter((prev) => (prev ? { ...prev, paused: false } : null));
+      setPreviewUpload((prev) => (prev ? { ...prev, paused: false } : null));
     } else {
       task.pause();
-      setter((prev) => (prev ? { ...prev, paused: true } : null));
+      setPreviewUpload((prev) => (prev ? { ...prev, paused: true } : null));
     }
   }
 
-  function handleCancelUpload(target: 'preview' | 'full') {
-    if (target === 'preview') {
-      previewTaskRef.current?.cancel();
-      previewTaskRef.current = null;
-      previewUploadingRef.current = false;
-      setPreviewUpload(null);
-    } else {
-      movieTaskRef.current?.cancel();
-      movieTaskRef.current = null;
-      movieUploadingRef.current = false;
-      setMovieUpload(null);
-    }
+  function handleCancelPreviewUpload() {
+    previewTaskRef.current?.cancel();
+    previewTaskRef.current = null;
+    previewUploadingRef.current = false;
+    setPreviewUpload(null);
   }
 
-  function handleVideoUpload(e: React.ChangeEvent<HTMLInputElement>, target: 'preview' | 'full') {
+  function handlePreviewUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
     setModalError('');
 
     if (!isSupportedVideoFile(file)) {
-      setModalError('Please select a valid video file (.mp4, .mkv, .mov, .webm, or .avi).');
+      setModalError('Please select a valid preview clip (.mp4, .mkv, .mov, .webm, or .avi).');
       return;
     }
 
-    // Cancel any previous in-flight upload on the same slot
-    if (target === 'preview' && previewTaskRef.current) {
+    if (file.size > MAX_PREVIEW_BYTES) {
+      setModalError(
+        `Preview clip is ${formatBytes(file.size)}. Please upload a short 15-second clip under 15 MB.`,
+      );
+      return;
+    }
+
+    if (previewTaskRef.current) {
       previewTaskRef.current.cancel();
       previewTaskRef.current = null;
     }
-    if (target === 'full' && movieTaskRef.current) {
-      movieTaskRef.current.cancel();
-      movieTaskRef.current = null;
-    }
 
     const formattedSize = formatBytes(file.size);
-
-    if (target === 'preview') {
-      if (previewMeta?.localUrl) {
-        URL.revokeObjectURL(previewMeta.localUrl);
-      }
-      const localUrl = URL.createObjectURL(file);
-      setPreviewMeta({ name: file.name, size: formattedSize, localUrl });
-      previewUploadingRef.current = true;
-    } else {
-      const nextMeta = { name: file.name, size: formattedSize };
-      setMovieMeta(nextMeta);
-      latestMovieMetaRef.current = nextMeta;
-      movieUploadingRef.current = true;
+    if (previewMeta?.localUrl) {
+      URL.revokeObjectURL(previewMeta.localUrl);
     }
+    const localUrl = URL.createObjectURL(file);
+    setPreviewMeta({ name: file.name, size: formattedSize, localUrl });
+    previewUploadingRef.current = true;
 
-    const setter = target === 'preview' ? setPreviewUpload : setMovieUpload;
-    // Keep filename concise so the Storage download URL always stays well below 500 chars
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
-    const storageRef = ref(storage, `movies/${target}/${Date.now()}_${safeName}`);
-    // Stream the File blob directly in resumable chunks — never loads into base64/RAM
+    const storageRef = ref(storage, `movies/preview/${Date.now()}_${safeName}`);
     const uploadTask = uploadBytesResumable(storageRef, file, {
       contentType: resolveVideoContentType(file),
     });
 
-    if (target === 'preview') {
-      previewTaskRef.current = uploadTask;
-    } else {
-      movieTaskRef.current = uploadTask;
-    }
+    previewTaskRef.current = uploadTask;
 
-    setter({
+    setPreviewUpload({
       pct: 0,
       label: `${formatBytes(0)} / ${formattedSize}`,
       paused: false,
@@ -469,21 +432,16 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
       (snapshot) => {
         const total = snapshot.totalBytes || file.size || 1;
         const pct = Math.min(100, Math.round((snapshot.bytesTransferred / total) * 100));
-        setter({
+        setPreviewUpload({
           pct,
           label: `${formatBytes(snapshot.bytesTransferred)} / ${formatBytes(total)}`,
           paused: snapshot.state === 'paused',
         });
       },
       (err) => {
-        if (target === 'preview') {
-          previewTaskRef.current = null;
-          previewUploadingRef.current = false;
-        } else {
-          movieTaskRef.current = null;
-          movieUploadingRef.current = false;
-        }
-        setter(null);
+        previewTaskRef.current = null;
+        previewUploadingRef.current = false;
+        setPreviewUpload(null);
         const code =
           typeof err === 'object' && err !== null && 'code' in err
             ? String((err as { code?: unknown }).code || '')
@@ -495,41 +453,23 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
       async () => {
         try {
           const url = await getDownloadURL(uploadTask.snapshot.ref);
-          const updatedForm: MovieFormInput =
-            target === 'preview'
-              ? { ...latestFormRef.current, trailerUrl: url }
-              : {
-                  ...latestFormRef.current,
-                  fullVideoUrl: url,
-                  downloadUrl: url,
-                  fileSize: formattedSize,
-                };
+          const updatedForm: MovieFormInput = {
+            ...latestFormRef.current,
+            trailerUrl: url,
+          };
           latestFormRef.current = updatedForm;
           setForm(updatedForm);
+          previewTaskRef.current = null;
+          previewUploadingRef.current = false;
+          setPreviewUpload(null);
 
-          if (target === 'preview') {
-            previewTaskRef.current = null;
-            previewUploadingRef.current = false;
-          } else {
-            movieTaskRef.current = null;
-            movieUploadingRef.current = false;
-          }
-          setter(null);
-
-          // Automatically save & publish once upload hits 100% if all required fields are ready
-          const bothDone = !previewUploadingRef.current && !movieUploadingRef.current;
-          if (bothDone && canAutoPublish(updatedForm)) {
-            await commitMovieRecord(updatedForm, 'Video uploaded (100%) and movie published.');
+          if (canAutoPublish(updatedForm)) {
+            await commitMovieRecord(updatedForm, 'Preview uploaded and movie published.');
           }
         } catch (err) {
-          if (target === 'preview') {
-            previewTaskRef.current = null;
-            previewUploadingRef.current = false;
-          } else {
-            movieTaskRef.current = null;
-            movieUploadingRef.current = false;
-          }
-          setter(null);
+          previewTaskRef.current = null;
+          previewUploadingRef.current = false;
+          setPreviewUpload(null);
           console.error('Storage download URL error:', err);
           setModalError(getStorageUploadErrorMessage(err));
         }
@@ -543,8 +483,8 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
     setModalError('');
     setFeedback(null);
 
-    if (isUploadingAnyVideo) {
-      setModalError('Uploading video, please wait until it reaches 100%.');
+    if (isUploadingPreview) {
+      setModalError('Uploading preview clip, please wait until it reaches 100%.');
       return;
     }
     if (!form.title.trim()) {
@@ -560,7 +500,9 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
       return;
     }
     if (!isValidMediaUrl(form.fullVideoUrl)) {
-      setModalError('Please upload the full movie video file before publishing.');
+      setModalError(
+        'Please paste a valid private Full Movie Link (https://...) up to 500 characters.',
+      );
       return;
     }
 
@@ -570,7 +512,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
       return;
     }
 
-    await commitMovieRecord(form, 'New movie published.');
+    await commitMovieRecord(form, 'New movie published with protected private link.');
   }
 
   async function handleDeleteClip(movie: Movie) {
@@ -1033,7 +975,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                   Upload New Movie
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Select files directly from your gallery or phone file manager.
+                  Upload poster &amp; 15s preview clip, then paste your private full movie link.
                 </p>
               </div>
               <button
@@ -1197,7 +1139,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                       <p className="text-[11px] text-slate-400 truncate">
                         {previewMeta
                           ? `${previewMeta.name} (${previewMeta.size})`
-                          : 'Upload short preview video from gallery'}
+                          : 'Short video clip under 15 MB from gallery'}
                       </p>
                     </div>
                   </div>
@@ -1207,7 +1149,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                     <input
                       type="file"
                       accept="video/*,.mkv,.mp4,.mov,.webm,.avi"
-                      onChange={(e) => handleVideoUpload(e, 'preview')}
+                      onChange={handlePreviewUpload}
                       className="hidden"
                     />
                   </label>
@@ -1232,7 +1174,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => handleTogglePauseUpload('preview')}
+                        onClick={handleTogglePausePreviewUpload}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-medium text-slate-200 cursor-pointer"
                       >
                         {previewUpload.paused ? (
@@ -1244,7 +1186,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleCancelUpload('preview')}
+                        onClick={handleCancelPreviewUpload}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200 cursor-pointer"
                       >
                         <X className="w-3 h-3" />
@@ -1272,91 +1214,48 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                 )}
               </div>
 
-              {/* 3. Full Movie File Direct Resumable Upload Dropzone (Any File Size & Format) */}
-              <div className="rounded-xl bg-[#07080B] border border-dashed border-white/15 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-400/25 flex items-center justify-center shrink-0">
-                      <Film className="w-4 h-4 text-emerald-400" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-white">Full Movie File *</p>
-                      {movieMeta ? (
-                        <p className="text-[11px] text-slate-300 flex items-center gap-1.5 min-w-0 mt-0.5">
-                          <span className="truncate">{movieMeta.name}</span>
-                          <span className="shrink-0 font-mono text-emerald-300 tabular-nums">
-                            ({movieMeta.size})
-                          </span>
-                        </p>
-                      ) : (
-                        <p className="text-[11px] text-slate-400 truncate">
-                          MP4, MKV, MOV, WEBM or AVI — resumable upload of any size
-                        </p>
-                      )}
-                    </div>
+              {/* 3. Full Movie / Private Watch & Download Link Input */}
+              <div className="rounded-xl bg-[#07080B] border border-emerald-500/25 p-4 space-y-2.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-400/25 flex items-center justify-center shrink-0">
+                    <Link2 className="w-4 h-4 text-emerald-400" />
                   </div>
-                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    {form.fullVideoUrl ? 'Replace File' : 'Upload Movie'}
-                    <input
-                      type="file"
-                      accept="video/*,.mkv,.mp4,.mov,.webm,.avi"
-                      onChange={(e) => handleVideoUpload(e, 'full')}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="modal-full-movie-link"
+                      className="block text-xs font-semibold text-white"
+                    >
+                      Full Movie / Private Watch &amp; Download Link *
+                    </label>
+                    <p className="text-[11px] text-slate-400">
+                      Google Drive, Terabox, MediaFire, or any direct HD video link — hidden until
+                      purchased.
+                    </p>
+                  </div>
                 </div>
 
-                {movieUpload && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-emerald-300 tabular-nums">
-                      <span>
-                        {movieUpload.paused
-                          ? `Paused: ${movieUpload.pct}%`
-                          : `Uploading: ${movieUpload.pct}%...`}
-                      </span>
-                      <span className="text-slate-300">{movieUpload.label}</span>
-                    </div>
-                    <div className="h-2.5 w-full rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className={`h-full transition-all ${movieUpload.paused ? 'bg-amber-400' : 'bg-emerald-500'}`}
-                        style={{ width: `${movieUpload.pct}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] text-slate-400">
-                        Streaming in chunks — keep this tab open.
-                      </p>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePauseUpload('full')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-medium text-slate-200 cursor-pointer"
-                        >
-                          {movieUpload.paused ? (
-                            <Play className="w-3 h-3" />
-                          ) : (
-                            <Pause className="w-3 h-3" />
-                          )}
-                          {movieUpload.paused ? 'Resume' : 'Pause'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCancelUpload('full')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200 cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <input
+                  id="modal-full-movie-link"
+                  type="url"
+                  required
+                  maxLength={500}
+                  value={form.fullVideoUrl}
+                  onChange={(e) => {
+                    const url = e.target.value;
+                    setForm((f) => ({
+                      ...f,
+                      fullVideoUrl: url,
+                      downloadUrl: url,
+                    }));
+                  }}
+                  placeholder="https://drive.google.com/file/d/... or Terabox / MediaFire link"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#0F1117] border border-white/10 font-mono text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
 
-                {!movieUpload && form.fullVideoUrl && (
+                {form.fullVideoUrl.trim() && isValidMediaUrl(form.fullVideoUrl) && (
                   <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
                     <CheckCircle2 className="w-4 h-4" />
-                    Full movie uploaded ({form.fileSize}) &amp; ready for buyers
+                    Private link locked &amp; ready — buyers unlock it only after payment
                   </p>
                 )}
               </div>
@@ -1372,16 +1271,16 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
               </button>
               <button
                 type="submit"
-                disabled={savingMovie || thumbBusy || isUploadingAnyVideo}
+                disabled={savingMovie || thumbBusy || isUploadingPreview}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
               >
-                {savingMovie || isUploadingAnyVideo ? (
+                {savingMovie || isUploadingPreview ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Plus className="w-4 h-4" />
                 )}
-                {isUploadingAnyVideo
-                  ? 'Uploading video, please wait...'
+                {isUploadingPreview
+                  ? 'Uploading preview, please wait...'
                   : savingMovie
                     ? 'Publishing...'
                     : 'Publish Movie'}

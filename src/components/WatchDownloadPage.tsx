@@ -6,13 +6,20 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   Loader2,
   Lock,
   Play,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
-import { formatCurrencyINR, formatTimestamp, parseYouTubeEmbedUrl } from '../lib/validation';
+import {
+  formatCurrencyINR,
+  formatTimestamp,
+  isExternalHostingLink,
+  openExternalLink,
+  parseYouTubeEmbedUrl,
+} from '../lib/validation';
 import { Movie, MovieStream, PaymentRequest, PREVIEW_LIMIT_SECONDS } from '../types';
 import { VideoPlayer } from './VideoPlayer';
 
@@ -75,28 +82,24 @@ export function WatchDownloadPage({
     };
   }, [canAccessFull, movie.id, movie.isPreviewOnly]);
 
+  const isExternalLink = Boolean(stream?.fullVideoUrl && isExternalHostingLink(stream.fullVideoUrl));
+
   async function handleDownloadMovie() {
-    if (!stream?.downloadUrl) return;
+    const targetUrl = (stream?.downloadUrl || stream?.fullVideoUrl || '').trim();
+    if (!targetUrl) return;
     setDownloading(true);
     setDownloadNote('');
-    const filename = `${movie.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-720p.mp4`;
+    const filename = `${movie.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-hd.mp4`;
 
-    const isYouTube = Boolean(parseYouTubeEmbedUrl(stream.downloadUrl));
-    if (isYouTube) {
-      const a = document.createElement('a');
-      a.href = stream.downloadUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setDownloadNote('Opened hosted video source in a new tab.');
+    if (isExternalHostingLink(targetUrl) || parseYouTubeEmbedUrl(targetUrl)) {
+      openExternalLink(targetUrl);
+      setDownloadNote('Opened your private HD watch & download link.');
       setDownloading(false);
       return;
     }
 
     try {
-      const response = await fetch(stream.downloadUrl);
+      const response = await fetch(targetUrl);
       if (!response.ok) throw new Error('Direct fetch blocked');
       const blob = await response.blob();
       const objectUrl = URL.createObjectURL(blob);
@@ -109,14 +112,7 @@ export function WatchDownloadPage({
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
       setDownloadNote('Download started — check your Downloads folder.');
     } catch {
-      const a = document.createElement('a');
-      a.href = stream.downloadUrl;
-      a.download = filename;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      openExternalLink(targetUrl);
       setDownloadNote('Download link opened directly in browser.');
     } finally {
       setDownloading(false);
@@ -144,17 +140,49 @@ export function WatchDownloadPage({
             loadingStream ? (
               <div className="aspect-video w-full rounded-xl bg-[#0F1117] border border-white/10 flex flex-col items-center justify-center gap-3">
                 <Loader2 className="w-6 h-6 text-[#2563EB] animate-spin" />
-                <p className="text-sm text-slate-400">Loading 720p HD stream...</p>
+                <p className="text-sm text-slate-400">Unlocking your private movie link...</p>
               </div>
             ) : stream ? (
-              <div className="bg-[#0B0D12] rounded-2xl p-3 sm:p-4 border border-white/[0.06]">
-                <VideoPlayer
-                  src={stream.fullVideoUrl}
-                  poster={movie.backdropUrl || movie.thumbnailUrl}
-                  title={`${movie.title} — ${stream.resolution || '720p / 1080p HD'}`}
-                  aspectRatio={ratio}
-                />
-              </div>
+              isExternalLink ? (
+                <div className="relative overflow-hidden rounded-2xl bg-[#0B0D12] border border-emerald-500/30 aspect-video flex flex-col items-center justify-center p-6 sm:p-10 text-center">
+                  <img
+                    src={movie.backdropUrl || movie.thumbnailUrl}
+                    alt={movie.title}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 w-full h-full object-cover opacity-25"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#07080B] via-[#07080B]/75 to-[#07080B]/60" />
+                  <div className="relative z-10 max-w-md space-y-4">
+                    <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-400" />
+                    </div>
+                    <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
+                      Full Movie Unlocked!
+                    </h2>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Your private high-quality movie link is ready. Tap below to stream the full
+                      movie and download it to your phone.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadMovie()}
+                      className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors shadow-lg shadow-emerald-950/60 cursor-pointer"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      Watch Full Movie &amp; Download
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-[#0B0D12] rounded-2xl p-3 sm:p-4 border border-white/[0.06]">
+                  <VideoPlayer
+                    src={stream.fullVideoUrl}
+                    poster={movie.backdropUrl || movie.thumbnailUrl}
+                    title={`${movie.title} — ${stream.resolution || '720p / 1080p HD'}`}
+                    aspectRatio={ratio}
+                  />
+                </div>
+              )
             ) : (
               <div className="aspect-video w-full rounded-xl bg-[#0F1117] border border-white/10 flex flex-col items-center justify-center p-6 text-center">
                 <AlertCircle className="w-7 h-7 text-amber-400 mb-3" />
@@ -310,15 +338,25 @@ export function WatchDownloadPage({
             <button
               type="button"
               onClick={handleDownloadMovie}
-              disabled={!canAccessFull || !stream?.downloadUrl || downloading}
-              className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors disabled:bg-white/[0.06] disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
+              disabled={!canAccessFull || !(stream?.downloadUrl || stream?.fullVideoUrl) || downloading}
+              className={`w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg text-white text-sm font-semibold transition-colors disabled:bg-white/[0.06] disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer ${
+                isExternalLink
+                  ? 'bg-emerald-600 hover:bg-emerald-500'
+                  : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
+              }`}
             >
               {downloading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
+              ) : isExternalLink ? (
+                <ExternalLink className="w-4 h-4" />
               ) : (
                 <Download className="w-4 h-4" />
               )}
-              {downloading ? 'Preparing Download...' : 'Download Movie'}
+              {downloading
+                ? 'Opening Link...'
+                : isExternalLink
+                  ? 'Watch Full Movie & Download'
+                  : 'Download Movie'}
             </button>
 
             {downloadNote && (

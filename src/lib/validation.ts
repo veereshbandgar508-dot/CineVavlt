@@ -141,6 +141,36 @@ export function parseYouTubeEmbedUrl(url: string): string | null {
   return null;
 }
 
+const DIRECT_VIDEO_PATH_PATTERN = /\.(mp4|webm|mov|m4v|m3u8)(\?|#|$)/i;
+
+export function isExternalHostingLink(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (parseYouTubeEmbedUrl(trimmed)) return false;
+  if (DIRECT_VIDEO_PATH_PATTERN.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    // Firebase Storage download URLs point directly to video blobs
+    if (host.includes('firebasestorage.googleapis.com') || host.includes('firebasestorage.app')) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function openExternalLink(url: string): void {
+  const a = document.createElement('a');
+  a.href = url.trim();
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 export function formatCurrencyINR(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',

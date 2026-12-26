@@ -1,8 +1,13 @@
 import { useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
-import { AlertCircle, CheckCircle2, Clock, Download, Loader2, Play } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, ExternalLink, Loader2 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { formatCurrencyINR, formatTimestamp, parseYouTubeEmbedUrl } from '../lib/validation';
+import {
+  formatCurrencyINR,
+  formatTimestamp,
+  isExternalHostingLink,
+  openExternalLink,
+} from '../lib/validation';
 import { Movie, MovieStream, PaymentRequest } from '../types';
 
 interface MyLibraryPageProps {
@@ -20,60 +25,36 @@ export function MyLibraryPage({
   onOpenWatch,
   onBrowseCatalog,
 }: MyLibraryPageProps) {
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [dlFeedback, setDlFeedback] = useState<string | null>(null);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [linkFeedback, setLinkFeedback] = useState<string | null>(null);
   const unlockedMovies = movies.filter((m) => unlockedIds.has(m.id));
 
-  async function handleQuickDownload(movie: Movie) {
-    setDlFeedback(null);
-    setDownloadingId(movie.id);
+  async function handleOpenPrivateMovie(movie: Movie) {
+    setLinkFeedback(null);
+    setOpeningId(movie.id);
     try {
       const snap = await getDoc(doc(db, 'movieStreams', movie.id));
       if (!snap.exists()) {
-        setDlFeedback('Download file is not ready yet.');
+        setLinkFeedback('Private movie link is not ready yet. Please try again shortly.');
         return;
       }
       const stream = snap.data() as MovieStream;
-      const filename = `${movie.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-720p.mp4`;
-      if (parseYouTubeEmbedUrl(stream.downloadUrl)) {
-        const a = document.createElement('a');
-        a.href = stream.downloadUrl;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setDlFeedback(`Opened hosted source for ${movie.title}.`);
+      const targetUrl = (stream.fullVideoUrl || stream.downloadUrl || '').trim();
+      if (!targetUrl) {
+        setLinkFeedback('Private movie link is not available yet.');
         return;
       }
-      try {
-        const res = await fetch(stream.downloadUrl);
-        if (!res.ok) throw new Error('cors');
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-        setDlFeedback(`Download started for ${movie.title}.`);
-      } catch {
-        const a = document.createElement('a');
-        a.href = stream.downloadUrl;
-        a.download = filename;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setDlFeedback(`Opened download link for ${movie.title}.`);
+      if (isExternalHostingLink(targetUrl)) {
+        openExternalLink(targetUrl);
+        setLinkFeedback(`Opened private HD watch & download link for ${movie.title}.`);
+      } else {
+        openExternalLink(targetUrl);
+        setLinkFeedback(`Opened full HD movie link for ${movie.title}.`);
       }
     } catch {
-      setDlFeedback('Could not start download. Open the movie page to retry.');
+      setLinkFeedback('Could not open the movie link. Open the movie details page to retry.');
     } finally {
-      setDownloadingId(null);
+      setOpeningId(null);
     }
   }
 
@@ -84,14 +65,14 @@ export function MyLibraryPage({
           My Library
         </h1>
         <p className="text-sm text-slate-400 mt-1.5">
-          Only your purchased movies appear here for 720p / 1080p HD streaming and one-click device
-          download.
+          Only your purchased movies appear here. Tap to open your unlocked full HD watch and
+          download link.
         </p>
       </div>
 
-      {dlFeedback && (
+      {linkFeedback && (
         <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-200">
-          {dlFeedback}
+          {linkFeedback}
         </div>
       )}
 
@@ -104,7 +85,7 @@ export function MyLibraryPage({
         {unlockedMovies.length === 0 ? (
           <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-10 text-center">
             <p className="text-sm text-slate-300">
-              You have not purchased any movies yet. Once the admin accepts your payment, your movie
+              You have not purchased any movies yet. Once your payment is verified, your movie
               unlocks here automatically.
             </p>
             <button
@@ -129,8 +110,8 @@ export function MyLibraryPage({
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
-                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-[11px] font-mono text-white">
-                    720p / 1080p HD
+                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-[11px] font-mono text-emerald-300">
+                    Unlocked HD
                   </span>
                 </div>
                 <div className="p-4 flex flex-col flex-1">
@@ -139,29 +120,28 @@ export function MyLibraryPage({
                   </h3>
                   <p className="text-xs text-slate-400 mt-1 tabular-nums">
                     {movie.language ? `${movie.language} · ` : ''}
-                    {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'}
+                    {movie.genre} · {movie.duration}
                   </p>
                   <div className="mt-4 flex flex-col gap-2">
                     <button
                       type="button"
-                      onClick={() => onOpenWatch(movie)}
-                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      disabled={openingId === movie.id}
+                      onClick={() => void handleOpenPrivateMovie(movie)}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      Stream HD (720p/1080p)
+                      {openingId === movie.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      )}
+                      Watch Full Movie &amp; Download
                     </button>
                     <button
                       type="button"
-                      disabled={downloadingId === movie.id}
-                      onClick={() => void handleQuickDownload(movie)}
-                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                      onClick={() => onOpenWatch(movie)}
+                      className="w-full inline-flex items-center justify-center py-2 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 text-xs font-medium transition-colors cursor-pointer"
                     >
-                      {downloadingId === movie.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      Download Movie
+                      Open Movie Page
                     </button>
                   </div>
                 </div>
