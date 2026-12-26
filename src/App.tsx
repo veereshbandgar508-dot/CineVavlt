@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -10,7 +11,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { Bell, CheckCircle2, Clock, Film, Loader2, Lock, Play, X } from 'lucide-react';
-import { AdminPanel } from './components/AdminPanel';
+import { AdminPanel, AdminTab } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MovieCard } from './components/MovieCard';
@@ -30,12 +31,13 @@ import {
   showBrowserNotification,
   triggerDeviceVibration,
 } from './lib/notifications';
-import { formatCurrencyINR } from './lib/validation';
+import { formatCurrencyINR, openExternalLink } from './lib/validation';
 import {
   AppView,
   DEFAULT_PAYEE_NAME,
   DEFAULT_UPI_ID,
   Movie,
+  MovieStream,
   PaymentRequest,
   PaymentSettings,
 } from './types';
@@ -59,6 +61,8 @@ function StarMoviesApp() {
   const [moviesLoaded, setMoviesLoaded] = useState(false);
   const [unlockedIds, setUnlockedIds] = useState<Set<string>>(new Set());
   const [myRequests, setMyRequests] = useState<PaymentRequest[]>([]);
+  const [adminPaymentRequests, setAdminPaymentRequests] = useState<PaymentRequest[]>([]);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('movies');
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>({
     upiId: DEFAULT_UPI_ID,
     payeeName: DEFAULT_PAYEE_NAME,
@@ -71,23 +75,39 @@ function StarMoviesApp() {
   const [trailerMovie, setTrailerMovie] = useState<Movie | null>(null);
   const [checkoutMovie, setCheckoutMovie] = useState<Movie | null>(null);
   const [publishingStarter, setPublishingStarter] = useState(false);
-  const [toast, setToast] = useState<{ text: string; actionMovieId?: string } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    actionMovieId?: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
 
-  // Refs to detect newly added unlocks after initial load
+  // Refs to detect newly added unlocks & purchases after initial load
   const seenUnlockIdsRef = useRef<Set<string> | null>(null);
+  const seenAdminPaymentIdsRef = useRef<Set<string> | null>(null);
   const recentAutoUnlockIdRef = useRef<string | null>(null);
   const catalogRef = useRef<Movie[]>([]);
 
-  function showToast(text: string, actionMovieId?: string) {
-    setToast({ text, actionMovieId });
+  function showToast(
+    text: string,
+    actionMovieId?: string,
+    options?: { actionLabel?: string; onAction?: () => void },
+  ) {
+    setToast({
+      text,
+      actionMovieId,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+    });
     setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
-    }, actionMovieId ? 8000 : 3800);
+    }, actionMovieId || options?.onAction ? 8500 : 4000);
   }
 
   // Reset tracking refs on user change
   useEffect(() => {
     seenUnlockIdsRef.current = null;
+    seenAdminPaymentIdsRef.current = null;
   }, [user?.uid]);
 
   // Subscribe to public movie catalog
@@ -202,6 +222,54 @@ function StarMoviesApp() {
     );
     return unsubscribe;
   }, [authReady, uid]);
+
+  // Admin real-time listener for new movie purchases + vibration & browser notification
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setAdminPaymentRequests([]);
+      seenAdminPaymentIdsRef.current = null;
+      return;
+    }
+    const q = query(collection(db, 'paymentRequests'), limit(50));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const items: PaymentRequest[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<PaymentRequest, 'id'>),
+        }));
+        const sorted = sortByCreatedDesc(items);
+        const ids = new Set(sorted.map((item) => item.id));
+
+        if (seenAdminPaymentIdsRef.current !== null) {
+          for (const item of sorted) {
+            if (!seenAdminPaymentIdsRef.current.has(item.id)) {
+              const alertText = 'New Movie Purchased! Payment screenshot uploaded.';
+              triggerDeviceVibration([400, 150, 400]);
+              showBrowserNotification('New Movie Purchased!', alertText, () => {
+                setAdminInitialTab('sales');
+                setActiveView('admin');
+              });
+              showToast(alertText, undefined, {
+                actionLabel: 'View Screenshot',
+                onAction: () => {
+                  setAdminInitialTab('sales');
+                  setActiveView('admin');
+                },
+              });
+              break;
+            }
+          }
+        }
+        seenAdminPaymentIdsRef.current = ids;
+        setAdminPaymentRequests(sorted);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'paymentRequests');
+      },
+    );
+    return unsubscribe;
+  }, [authReady, isAdmin]);
 
   const catalogMovies = useMemo(
     () => (liveMovies.length > 0 ? liveMovies : PREVIEW_MOVIES),
@@ -323,13 +391,16 @@ function StarMoviesApp() {
           <Bell className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
           <div className="flex-1 min-w-0">
             <p className="text-sm text-white leading-snug">{toast.text}</p>
-            {toast.actionMovieId && (
+            {(toast.actionMovieId || toast.onAction) && (
               <button
                 type="button"
                 onClick={() => {
                   const id = toast.actionMovieId;
+                  const customAction = toast.onAction;
                   setToast(null);
-                  if (id) {
+                  if (customAction) {
+                    customAction();
+                  } else if (id) {
                     setSelectedMovieId(id);
                     setActiveView('watch');
                   }
@@ -337,7 +408,7 @@ function StarMoviesApp() {
                 className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 cursor-pointer"
               >
                 <Play className="w-3 h-3 fill-current" />
-                Watch Now
+                {toast.actionLabel || 'Watch Now'}
               </button>
             )}
           </div>
@@ -498,11 +569,11 @@ function StarMoviesApp() {
               </div>
 
               {!moviesLoaded ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5">
-                  {[0, 1, 2, 3, 4].map((idx) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {[0, 1, 2, 3].map((idx) => (
                     <div
                       key={idx}
-                      className="aspect-[3/4] rounded-xl bg-[#0F1117] border border-white/[0.06] animate-pulse"
+                      className="aspect-video rounded-xl bg-[#0F1117] border border-white/[0.06] animate-pulse"
                     />
                   ))}
                 </div>
@@ -511,7 +582,7 @@ function StarMoviesApp() {
                   No {languageFilter === 'All' ? '' : `${languageFilter} `}movies added yet.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
                   {filteredMovies.map((movie) => (
                     <MovieCard
                       key={movie.id}
@@ -551,7 +622,12 @@ function StarMoviesApp() {
         )}
 
         {activeView === 'admin' && (
-          <AdminPanel movies={liveMovies} paymentSettings={paymentSettings} />
+          <AdminPanel
+            movies={liveMovies}
+            paymentSettings={paymentSettings}
+            paymentRequests={adminPaymentRequests}
+            initialTab={adminInitialTab}
+          />
         )}
       </main>
 
@@ -613,7 +689,7 @@ function StarMoviesApp() {
         paymentSettings={paymentSettings}
         alreadyUnlocked={checkoutMovie ? unlockedIds.has(checkoutMovie.id) : false}
         onClose={() => setCheckoutMovie(null)}
-        onSubmitted={(submittedMovie, autoUnlocked) => {
+        onSubmitted={async (submittedMovie, autoUnlocked) => {
           recentAutoUnlockIdRef.current = submittedMovie.id;
           setTimeout(() => {
             if (recentAutoUnlockIdRef.current === submittedMovie.id) {
@@ -626,10 +702,25 @@ function StarMoviesApp() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
           showToast(
             autoUnlocked
-              ? `"${submittedMovie.title}" unlocked! Ready to watch in HD & download.`
+              ? 'Payment Verified! Opening your movie...'
               : 'Payment request submitted! Waiting for admin approval.',
             autoUnlocked ? submittedMovie.id : undefined,
           );
+
+          if (autoUnlocked && !submittedMovie.isPreviewOnly) {
+            try {
+              const streamSnap = await getDoc(doc(db, 'movieStreams', submittedMovie.id));
+              if (streamSnap.exists()) {
+                const stream = streamSnap.data() as MovieStream;
+                const launchUrl = (stream.fullVideoUrl || stream.downloadUrl || '').trim();
+                if (launchUrl) {
+                  openExternalLink(launchUrl);
+                }
+              }
+            } catch (err) {
+              console.error('Could not auto-launch movie link:', err);
+            }
+          }
         }}
       />
     </div>

@@ -4,6 +4,7 @@ import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore
 import {
   CheckCircle2,
   ExternalLink,
+  ImagePlus,
   Loader2,
   MailCheck,
   RefreshCw,
@@ -12,8 +13,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { triggerDeviceVibration } from '../lib/notifications';
-import { buildAppDeepLinks, formatCurrencyINR, isValidUtr } from '../lib/validation';
+import { showBrowserNotification, triggerDeviceVibration } from '../lib/notifications';
+import {
+  buildAppDeepLinks,
+  compressImageFileToDataUrl,
+  formatCurrencyINR,
+} from '../lib/validation';
 import { Movie, PaymentSettings, SCHEMA_LIMITS } from '../types';
 import { TrustBanner } from './TrustBanner';
 
@@ -35,8 +40,9 @@ export function PaymentModal({
   onSubmitted,
 }: PaymentModalProps) {
   const { user, emailVerified, resendVerificationEmail, refreshUser } = useAuth();
-  const [payerUpiId, setPayerUpiId] = useState('');
-  const [utrInput, setUtrInput] = useState('');
+  const [screenshotUrl, setScreenshotUrl] = useState('');
+  const [screenshotName, setScreenshotName] = useState('');
+  const [processingScreenshot, setProcessingScreenshot] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [verifyMsg, setVerifyMsg] = useState('');
@@ -65,6 +71,9 @@ export function PaymentModal({
       setVerifyPhase('idle');
       setCountdown(2);
       setProgressPct(0);
+      setScreenshotUrl('');
+      setScreenshotName('');
+      setProcessingScreenshot(false);
       setError('');
     }
   }, [movie]);
@@ -106,6 +115,29 @@ export function PaymentModal({
     }
   }
 
+  async function handleScreenshotChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setError('');
+    setProcessingScreenshot(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file, 640, 260000);
+      setScreenshotUrl(compressed);
+      setScreenshotName(file.name);
+    } catch (err) {
+      setScreenshotUrl('');
+      setScreenshotName('');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not process screenshot image. Please choose a JPG, PNG, or WebP screenshot.',
+      );
+    } finally {
+      setProcessingScreenshot(false);
+    }
+  }
+
   function startTwoSecondUnlockAnimation(targetMovie: Movie, unlocked: boolean) {
     timersRef.current.forEach((id) => window.clearTimeout(id));
     timersRef.current = [];
@@ -123,15 +155,19 @@ export function PaymentModal({
       setVerifyPhase('done');
       setProgressPct(100);
       triggerDeviceVibration([200, 100, 200]);
+      showBrowserNotification(
+        'Payment Verified!',
+        'Payment Verified! Opening your movie...',
+      );
     }, 1800);
     const t4 = window.setTimeout(() => {
       setVerifyPhase('idle');
       setCountdown(2);
       setProgressPct(0);
-      setUtrInput('');
-      setPayerUpiId('');
+      setScreenshotUrl('');
+      setScreenshotName('');
       onSubmitted(targetMovie, unlocked);
-    }, 2250);
+    }, 2200);
 
     timersRef.current = [t1, t2, t3, t4];
   }
@@ -149,15 +185,12 @@ export function PaymentModal({
     }
 
     if (!emailVerified) {
-      setError('Please verify your email address first before confirming payment.');
+      setError('Please verify your account email address first before unlocking a movie.');
       return;
     }
 
-    const cleanedRef = utrInput.trim();
-    if (!isValidUtr(cleanedRef)) {
-      setError(
-        'Enter a valid UTR / Transaction ID (at least 6 letters, digits, or UPI reference characters).',
-      );
+    if (!screenshotUrl) {
+      setError('Please upload a screenshot of your completed UPI payment first.');
       return;
     }
 
@@ -169,6 +202,7 @@ export function PaymentModal({
 
       const reqRef = doc(collection(db, 'paymentRequests'));
       const unlockRef = doc(db, 'users', user.uid, 'unlockedMovies', movie.id);
+      const internalRef = `SS-${Date.now()}`;
 
       const payload: Record<string, unknown> = {
         userId: user.uid,
@@ -177,17 +211,14 @@ export function PaymentModal({
         movieId: movie.id,
         movieTitle: movie.title.slice(0, SCHEMA_LIMITS.title.max),
         amount: movie.price,
-        utrNumber: cleanedRef.slice(0, SCHEMA_LIMITS.utr.max),
+        utrNumber: internalRef,
         upiId: paymentSettings.upiId.slice(0, SCHEMA_LIMITS.upiId.max),
+        screenshotUrl,
         status: 'pending',
         autoUnlocked: !alreadyUnlocked,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      const cleanPayerUpi = payerUpiId.trim();
-      if (cleanPayerUpi) {
-        payload.payerUpiId = cleanPayerUpi.slice(0, SCHEMA_LIMITS.payerUpiId.max);
-      }
 
       const batch = writeBatch(db);
       batch.set(reqRef, payload);
@@ -205,7 +236,7 @@ export function PaymentModal({
       startTwoSecondUnlockAnimation(movie, true);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'paymentRequests');
-      setError('Could not verify payment right now. Please check your connection and try again.');
+      setError('Could not confirm payment right now. Please check your connection and try again.');
     } finally {
       setSubmitting(false);
     }
@@ -231,13 +262,13 @@ export function PaymentModal({
             </div>
             <h3 className="font-display text-2xl font-bold text-white tracking-tight tabular-nums">
               {verifyPhase === 'done'
-                ? 'Unlocked! Opening full movie...'
+                ? 'Payment Verified! Opening your movie...'
                 : `Verifying payment... Unlocking in ${countdown}s`}
             </h3>
             <p className="text-sm text-slate-400 mt-2 max-w-sm">
               {verifyPhase === 'done'
-                ? `"${movie.title}" is now ready for 720p / 1080p HD streaming & one-click download.`
-                : `Transaction logged for ${movie.title}. Preparing instant HD access...`}
+                ? `"${movie.title}" is now unlocked in My Library and launching in HD.`
+                : `Payment screenshot received for ${movie.title}. Preparing instant HD access...`}
             </p>
             <div className="w-full max-w-xs h-2 rounded-full bg-white/10 overflow-hidden mt-6">
               <div
@@ -257,7 +288,7 @@ export function PaymentModal({
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
               {movie.title}
-              {movie.language ? ` · ${movie.language}` : ''} · 720p / 1080p HD & instant download
+              {movie.language ? ` · ${movie.language}` : ''} · 720p / 1080p HD &amp; instant download
             </p>
           </div>
           <button
@@ -344,14 +375,14 @@ export function PaymentModal({
             </div>
           </div>
 
-          {/* Right: Payer UPI ID & UTR submission form */}
+          {/* Right: Payment Screenshot Upload form */}
           <form onSubmit={handleSubmit} className="flex flex-col justify-between">
             <div className="space-y-4">
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-white">Confirm Payment & Unlock</h3>
+                <h3 className="text-sm font-semibold text-white">Confirm Payment &amp; Unlock</h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  After paying {formatCurrencyINR(movie.price)}, enter your UTR / Transaction ID and
-                  tap below. Your full movie unlocks in just 2 seconds!
+                  After paying {formatCurrencyINR(movie.price)} via FamPay, PhonePe, GPay, or Paytm,
+                  upload your payment screenshot below. Your movie unlocks in just 2 seconds!
                 </p>
               </div>
 
@@ -359,9 +390,7 @@ export function PaymentModal({
                 <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-3.5 space-y-2.5">
                   <div className="flex items-start gap-2.5 text-xs text-amber-200">
                     <MailCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
-                    <span>
-                      Verify your email address ({user.email}) before unlocking a movie.
-                    </span>
+                    <span>Verify your account email address before unlocking a movie.</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -386,41 +415,63 @@ export function PaymentModal({
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5" htmlFor="payer-upi">
-                  Your UPI ID (optional — e.g., name@ybl)
-                </label>
-                <input
-                  id="payer-upi"
-                  type="text"
-                  value={payerUpiId}
-                  onChange={(e) => setPayerUpiId(e.target.value)}
-                  placeholder="yourname@ybl"
-                  maxLength={100}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/15 font-mono text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-[#2563EB]"
-                />
+              {/* Upload Payment Screenshot Dropzone */}
+              <div className="rounded-xl bg-[#07080B] border border-dashed border-white/20 p-4 space-y-3">
+                <p className="text-xs font-semibold text-white">Upload Payment Screenshot *</p>
+
+                {screenshotUrl ? (
+                  <div className="flex items-center gap-3.5">
+                    <img
+                      src={screenshotUrl}
+                      alt="Uploaded payment screenshot"
+                      className="w-16 h-20 rounded-lg object-cover border border-emerald-400/40 bg-[#0F1117] shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span className="truncate">Screenshot ready</span>
+                      </p>
+                      {screenshotName && (
+                        <p className="text-[11px] text-slate-400 truncate">{screenshotName}</p>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[11px] font-medium text-white transition-colors cursor-pointer">
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        Change Screenshot
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => void handleScreenshotChange(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                ) : (
+                  <label className="flex flex-col items-center justify-center gap-2 py-6 px-4 rounded-lg bg-[#0F1117] hover:bg-[#141824] border border-white/10 transition-colors cursor-pointer text-center">
+                    {processingScreenshot ? (
+                      <Loader2 className="w-6 h-6 text-[#2563EB] animate-spin" />
+                    ) : (
+                      <div className="w-11 h-11 rounded-full bg-blue-500/15 border border-blue-400/30 flex items-center justify-center">
+                        <ImagePlus className="w-5 h-5 text-blue-400" />
+                      </div>
+                    )}
+                    <span className="text-sm font-semibold text-white">
+                      {processingScreenshot ? 'Processing screenshot...' : 'Upload Payment Screenshot *'}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      FamPay, PhonePe, GPay, or Paytm screenshot
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleScreenshotChange(e)}
+                      className="hidden"
+                    />
+                  </label>
+                )}
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5" htmlFor="utr-number">
-                  UTR / Transaction Reference ID *
-                </label>
-                <input
-                  id="utr-number"
-                  type="text"
-                  value={utrInput}
-                  onChange={(e) => setUtrInput(e.target.value.replace(/\s/g, '').slice(0, 64))}
-                  placeholder="435218907612"
-                  maxLength={64}
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#07080B] border border-white/15 font-mono text-sm tracking-wider tabular-nums text-white placeholder:text-slate-600 focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
-              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] px-3.5 py-2.5 text-xs text-slate-400 space-y-1">
-                <p>
-                  Buyer: <span className="text-slate-200">{user.email}</span>
-                </p>
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.06] px-3.5 py-2.5 text-xs text-slate-400">
                 <p className="tabular-nums">
                   Movie: <span className="text-slate-200">{movie.title}</span> ·{' '}
                   <strong className="text-white">{formatCurrencyINR(movie.price)}</strong>
@@ -439,19 +490,20 @@ export function PaymentModal({
                 type="submit"
                 disabled={
                   submitting ||
+                  processingScreenshot ||
                   verifyPhase !== 'idle' ||
-                  utrInput.trim().length < SCHEMA_LIMITS.utr.min ||
+                  !screenshotUrl ||
                   !emailVerified ||
                   Boolean(movie.isPreviewOnly)
                 }
                 className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                I Have Paid / Verify Payment
+                Confirm &amp; Unlock Movie
               </button>
               <div className="flex items-center justify-center gap-1.5 text-xs text-slate-500">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Instant 2-second unlock · UTR logged for records</span>
+                <span>Instant 2-second unlock · Auto-opens full HD movie</span>
               </div>
             </div>
           </form>

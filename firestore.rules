@@ -172,7 +172,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'userEmail', 'userName', 'movieId', 'movieTitle',
           'amount', 'utrNumber', 'payerUpiId', 'upiId', 'status',
-          'autoUnlocked', 'rejectionReason', 'reviewedBy', 'reviewedAt',
+          'autoUnlocked', 'screenshotUrl', 'rejectionReason', 'reviewedBy', 'reviewedAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
@@ -189,6 +189,7 @@ service cloud.firestore {
         && data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 100
         && data.status in ['pending', 'approved', 'rejected']
         && (!('autoUnlocked' in data) || data.autoUnlocked is bool)
+        && (!('screenshotUrl' in data) || isValidQrCodeUrl(data.screenshotUrl))
         && isValidOptionalString(data, 'rejectionReason', 300)
         && (!('reviewedBy' in data) || isValidId(data.reviewedBy))
         && (!('reviewedAt' in data) || data.reviewedAt is timestamp)

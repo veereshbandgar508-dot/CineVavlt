@@ -3,12 +3,14 @@ import { doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
   Film,
   Image as ImageIcon,
   Link2,
   Loader2,
   MailCheck,
   Plus,
+  Receipt,
   RefreshCw,
   Trash2,
   Upload,
@@ -23,6 +25,7 @@ import {
   compressPreviewClipToDataUrl,
   formatBytes,
   formatCurrencyINR,
+  formatTimestamp,
   isValidMediaUrl,
   isValidQrCodeUrl,
   isValidThumbnailUrl,
@@ -35,14 +38,19 @@ import {
   DEFAULT_PRICE_INR,
   Movie,
   MovieFormInput,
+  PaymentRequest,
   PaymentSettings,
   SCHEMA_LIMITS,
 } from '../types';
 import { BrandLogo } from './BrandLogo';
 
+export type AdminTab = 'movies' | 'sales' | 'settings';
+
 interface AdminPanelProps {
   movies: Movie[];
   paymentSettings: PaymentSettings;
+  paymentRequests?: PaymentRequest[];
+  initialTab?: AdminTab;
 }
 
 const EMPTY_FORM: MovieFormInput = {
@@ -64,8 +72,6 @@ const EMPTY_FORM: MovieFormInput = {
   featured: false,
 };
 
-type AdminTab = 'movies' | 'settings';
-
 const VIDEO_EXT_PATTERN = /\.(mp4|mkv|mov|webm|avi|m4v|3gp|ts|flv|wmv)$/i;
 
 function isSupportedVideoFile(file: File): boolean {
@@ -75,12 +81,28 @@ function isSupportedVideoFile(file: File): boolean {
   return VIDEO_EXT_PATTERN.test(file.name);
 }
 
-export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
+export function AdminPanel({
+  movies,
+  paymentSettings,
+  paymentRequests = [],
+  initialTab,
+}: AdminPanelProps) {
   const { user, isAdmin, isAdminEmail, resendVerificationEmail, refreshUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminTab>('movies');
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab || 'movies');
+  const [viewingShot, setViewingShot] = useState<{
+    url: string;
+    movieTitle: string;
+    buyerName: string;
+    amount: number;
+    timeLabel: string;
+  } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
 
   // Movie upload modal state
   const [form, setForm] = useState<MovieFormInput>(EMPTY_FORM);
@@ -562,8 +584,8 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
         </div>
       )}
 
-      {/* Simple 2-Tab Navigation */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0F1117] border border-white/[0.08]">
+      {/* Clean 3-Tab Navigation */}
+      <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0F1117] border border-white/[0.08] overflow-x-auto max-w-full">
         <button
           type="button"
           onClick={() => setActiveTab('movies')}
@@ -572,6 +594,15 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
           }`}
         >
           Movies ({liveMovies.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('sales')}
+          className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            activeTab === 'sales' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          Sales ({paymentRequests.length})
         </button>
         <button
           type="button"
@@ -619,7 +650,7 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                       src={movie.thumbnailUrl}
                       alt={movie.title}
                       referrerPolicy="no-referrer"
-                      className="w-12 h-16 rounded-md object-cover bg-[#161B29] shrink-0"
+                      className="w-20 aspect-video rounded-md object-cover bg-[#161B29] shrink-0"
                     />
                     <div className="min-w-0">
                       <h2 className="text-sm sm:text-base font-semibold text-white truncate">
@@ -647,6 +678,102 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 2: Sales & Payment Screenshots */}
+      {activeTab === 'sales' && (
+        <div className="space-y-4">
+          {paymentRequests.length === 0 ? (
+            <div className="rounded-xl bg-[#0F1117] border border-white/[0.08] p-10 text-center space-y-2">
+              <Receipt className="w-8 h-8 text-slate-600 mx-auto" />
+              <p className="text-sm text-slate-400">
+                No movie purchases yet. Uploaded payment screenshots will appear here in real time.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/[0.06] rounded-xl bg-[#0F1117] border border-white/[0.08] overflow-hidden">
+              {paymentRequests.map((req) => {
+                const timeLabel = formatTimestamp(req.createdAt);
+                return (
+                  <div
+                    key={req.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 hover:bg-white/[0.02] transition-colors"
+                  >
+                    <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                      {req.screenshotUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewingShot({
+                              url: req.screenshotUrl!,
+                              movieTitle: req.movieTitle,
+                              buyerName: req.userName,
+                              amount: req.amount,
+                              timeLabel,
+                            })
+                          }
+                          className="relative w-14 h-16 rounded-lg overflow-hidden border border-emerald-400/35 bg-[#07080B] shrink-0 group cursor-pointer"
+                          title="View full payment screenshot"
+                        >
+                          <img
+                            src={req.screenshotUrl}
+                            alt={`Payment screenshot for ${req.movieTitle}`}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        </button>
+                      ) : (
+                        <div className="w-14 h-16 rounded-lg border border-white/10 bg-[#07080B] flex items-center justify-center shrink-0 text-slate-600">
+                          <Receipt className="w-5 h-5" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0">
+                        <h3 className="text-sm sm:text-base font-semibold text-white truncate">
+                          {req.movieTitle}
+                        </h3>
+                        <p className="text-xs text-slate-300 mt-0.5 tabular-nums truncate">
+                          {req.userName} ·{' '}
+                          <strong className="text-emerald-300">
+                            {formatCurrencyINR(req.amount)}
+                          </strong>
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
+                          {timeLabel}
+                          {!req.screenshotUrl && req.utrNumber ? ` · Ref: ${req.utrNumber}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {req.screenshotUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewingShot({
+                              url: req.screenshotUrl!,
+                              movieTitle: req.movieTitle,
+                              buyerName: req.userName,
+                              amount: req.amount,
+                              timeLabel,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold text-white transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          View Screenshot
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 px-2.5 py-1 rounded bg-white/[0.04]">
+                          Legacy UTR
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1152,6 +1279,49 @@ export function AdminPanel({ movies, paymentSettings }: AdminPanelProps) {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Full-Size Payment Screenshot Viewer Modal */}
+      {viewingShot && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-sm overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Payment screenshot viewer"
+          onClick={() => setViewingShot(null)}
+        >
+          <div
+            className="relative w-full max-w-lg rounded-2xl bg-[#0F1117] border border-white/15 shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-white/[0.08]">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-white truncate">
+                  {viewingShot.movieTitle}
+                </h3>
+                <p className="text-xs text-slate-400 tabular-nums">
+                  {viewingShot.buyerName} · {formatCurrencyINR(viewingShot.amount)} ·{' '}
+                  {viewingShot.timeLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingShot(null)}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] cursor-pointer shrink-0"
+                aria-label="Close screenshot viewer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 bg-[#07080B] flex items-center justify-center">
+              <img
+                src={viewingShot.url}
+                alt={`Payment screenshot for ${viewingShot.movieTitle}`}
+                className="max-h-[72vh] w-auto rounded-lg border border-white/10 object-contain"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

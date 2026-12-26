@@ -313,6 +313,11 @@
           "type": "boolean",
           "description": "Whether the movie was unlocked immediately after 2-second client verification pending admin audit."
         },
+        "screenshotUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Compressed payment screenshot image (data URL or HTTPS URL)."
+        },
         "rejectionReason": {
           "type": "string",
           "maxLength": 300,

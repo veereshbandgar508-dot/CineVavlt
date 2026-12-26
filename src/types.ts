@@ -99,6 +99,7 @@ export interface PaymentRequest {
   upiId: string;
   status: PaymentStatus;
   autoUnlocked?: boolean;
+  screenshotUrl?: string;
   rejectionReason?: string;
   reviewedBy?: string;
   reviewedAt?: Timestamp | null;

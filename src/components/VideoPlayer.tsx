@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { AlertCircle, Lock, RotateCcw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Lock, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import {
   formatCurrencyINR,
   parseGoogleDriveEmbedUrl,
@@ -13,6 +13,9 @@ interface VideoPlayerProps {
   title: string;
   autoPlay?: boolean;
   aspectRatio?: VideoAspectRatio;
+  fillCover?: boolean;
+  defaultUnmuted?: boolean;
+  showAudioToggle?: boolean;
   previewLimitSeconds?: number;
   price?: number;
   onBuyNow?: () => void;
@@ -24,6 +27,9 @@ export function VideoPlayer({
   title,
   autoPlay = false,
   aspectRatio = '16:9',
+  fillCover = false,
+  defaultUnmuted = false,
+  showAudioToggle = false,
   previewLimitSeconds,
   price,
   onBuyNow,
@@ -31,6 +37,7 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [failed, setFailed] = useState(false);
   const [previewEnded, setPreviewEnded] = useState(false);
+  const [isMuted, setIsMuted] = useState(!defaultUnmuted);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(
     previewLimitSeconds ?? null,
   );
@@ -38,9 +45,35 @@ export function VideoPlayer({
   const driveEmbed = parseGoogleDriveEmbedUrl(src);
   const isDataVideo = src.startsWith('data:video/');
 
+  useEffect(() => {
+    setFailed(false);
+    setPreviewEnded(false);
+    setSecondsLeft(previewLimitSeconds ?? null);
+  }, [src, previewLimitSeconds]);
+
+  useEffect(() => {
+    if (!autoPlay || driveEmbed || youtubeEmbed) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    video.volume = 1;
+    video.muted = !defaultUnmuted;
+    setIsMuted(!defaultUnmuted);
+
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Browser autoplay policy blocked unmuted playback — fall back to muted autoplay cleanly
+        video.muted = true;
+        setIsMuted(true);
+        void video.play().catch(() => {});
+      });
+    }
+  }, [src, autoPlay, defaultUnmuted, driveEmbed, youtubeEmbed]);
+
   const frameClass =
     aspectRatio === '9:16'
-      ? 'relative w-full max-w-[330px] sm:max-w-[360px] mx-auto aspect-[9/16] bg-black rounded-xl overflow-hidden border border-white/10'
+      ? 'relative w-full max-w-[340px] sm:max-w-[360px] mx-auto aspect-[9/16] bg-black rounded-xl overflow-hidden border border-white/10'
       : 'relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-white/10';
 
   function handleTimeUpdate() {
@@ -59,7 +92,27 @@ export function VideoPlayer({
     videoRef.current.currentTime = 0;
     setPreviewEnded(false);
     setSecondsLeft(previewLimitSeconds ?? null);
-    void videoRef.current.play();
+    void videoRef.current.play().catch(() => {
+      if (videoRef.current) {
+        videoRef.current.muted = true;
+        setIsMuted(true);
+        void videoRef.current.play().catch(() => {});
+      }
+    });
+  }
+
+  function handleToggleMute() {
+    const video = videoRef.current;
+    if (!video) return;
+    const nextMuted = !video.muted;
+    video.muted = nextMuted;
+    if (!nextMuted) {
+      video.volume = 1;
+      if (video.paused) {
+        void video.play().catch(() => {});
+      }
+    }
+    setIsMuted(nextMuted);
   }
 
   if (driveEmbed) {
@@ -116,15 +169,21 @@ export function VideoPlayer({
         poster={poster}
         controls={!previewEnded}
         autoPlay={autoPlay}
+        muted={isMuted}
         playsInline
         preload={isDataVideo ? 'auto' : 'metadata'}
         controlsList="nodownload"
+        onVolumeChange={() => {
+          if (videoRef.current) {
+            setIsMuted(videoRef.current.muted || videoRef.current.volume === 0);
+          }
+        }}
         onTimeUpdate={handleTimeUpdate}
         onEnded={() => {
           if (previewLimitSeconds) setPreviewEnded(true);
         }}
         onError={() => setFailed(true)}
-        className="w-full h-full object-contain bg-black"
+        className={`w-full h-full bg-black ${fillCover ? 'object-cover' : 'object-contain'}`}
       >
         Your browser does not support HTML5 video playback.
       </video>
@@ -133,6 +192,28 @@ export function VideoPlayer({
         <div className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 rounded bg-black/75 text-xs font-mono tabular-nums text-white">
           Preview · {secondsLeft}s left
         </div>
+      )}
+
+      {showAudioToggle && !previewEnded && (
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+          className={`absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md transition-colors cursor-pointer ${
+            isMuted
+              ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border border-blue-300/40 shadow-lg'
+              : 'bg-black/70 hover:bg-black/85 text-white border border-white/20'
+          }`}
+        >
+          {isMuted ? (
+            <>
+              <VolumeX className="w-3.5 h-3.5" />
+              <span>Tap to Unmute</span>
+            </>
+          ) : (
+            <Volume2 className="w-3.5 h-3.5" />
+          )}
+        </button>
       )}
 
       {previewLimitSeconds && previewEnded && (

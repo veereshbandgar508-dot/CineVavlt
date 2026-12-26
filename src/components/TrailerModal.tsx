@@ -35,21 +35,20 @@ export function TrailerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/88 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-sm overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`${movie.title} 15-second preview`}
     >
-      <div className="relative w-full max-w-4xl rounded-2xl bg-[#0F1117] border border-white/10 shadow-2xl shadow-black/80 overflow-hidden my-auto">
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-white/[0.08]">
+      <div className="relative w-full max-w-md rounded-2xl bg-[#0F1117] border border-white/10 shadow-2xl shadow-black/85 overflow-hidden my-auto max-h-[94vh] flex flex-col">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/[0.08] shrink-0">
           <div className="min-w-0">
-            <h2 className="font-display text-lg font-semibold text-white truncate">
-              {movie.title} — 15s Preview
+            <h2 className="font-display text-base font-semibold text-white truncate">
+              {movie.title}
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              {movie.language ? `${movie.language} · ` : ''}
-              {movie.genre} · {movie.duration} · {movie.aspectRatio || '16:9'} · Sold:{' '}
-              {movie.soldCount ?? 0}
+            <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
+              15s Preview · {movie.language ? `${movie.language} · ` : ''}
+              {movie.duration} · Sold: {movie.soldCount ?? 0}
             </p>
           </div>
           <button
@@ -62,12 +61,16 @@ export function TrailerModal({
           </button>
         </div>
 
-        <div className="p-4 sm:p-6 bg-[#07080B]">
+        <div className="p-3 sm:p-4 bg-[#07080B] overflow-y-auto flex-1 space-y-4">
+          {/* 9:16 Vertical 15-Second Preview Player with Full Sound */}
           <VideoPlayer
             src={movie.trailerUrl}
             poster={movie.backdropUrl || movie.thumbnailUrl}
             title={`${movie.title} 15-Second Preview`}
-            aspectRatio={movie.aspectRatio || '16:9'}
+            aspectRatio="9:16"
+            fillCover
+            defaultUnmuted
+            showAudioToggle
             previewLimitSeconds={unlocked ? undefined : PREVIEW_LIMIT_SECONDS}
             price={movie.price}
             onBuyNow={() => {
@@ -76,11 +79,18 @@ export function TrailerModal({
             }}
             autoPlay
           />
-        </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 border-t border-white/[0.08] bg-[#0F1117]">
-          <p className="text-sm text-slate-300 max-w-xl">{movie.synopsis}</p>
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Title, Description & Prominent Buy Now Button right below player */}
+          <div className="space-y-3 px-1">
+            <div>
+              <h3 className="font-display text-lg font-bold text-white leading-tight">
+                {movie.title}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+                {movie.synopsis}
+              </p>
+            </div>
+
             {unlocked ? (
               <button
                 type="button"
@@ -88,7 +98,7 @@ export function TrailerModal({
                   onClose();
                   onOpenWatch(movie);
                 }}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
                 Watch HD (720p/1080p)
@@ -100,7 +110,7 @@ export function TrailerModal({
                   onClose();
                   onOpenWatch(movie);
                 }}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-sm font-medium transition-colors cursor-pointer"
               >
                 Verification Pending
               </button>
@@ -111,7 +121,7 @@ export function TrailerModal({
                   onClose();
                   onBuy(movie);
                 }}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer tabular-nums shadow-lg shadow-blue-950/60"
               >
                 <Lock className="w-4 h-4" />
                 Buy Now - {formatCurrencyINR(movie.price)}
